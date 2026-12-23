@@ -99,10 +99,10 @@ pub fn trim_clip_lossless(
         .and_then(|s| s.to_str())
         .unwrap_or("clip");
     let base_name = format!("{stem}_trim_{}s_{}s", start_secs as u64, end_secs as u64);
-    let mut out_path = canonical_dir.join(format!("{base_name}.mp4"));
+    let mut out_path = output_dir.join(format!("{base_name}.mp4"));
     let mut suffix = 2u32;
     while out_path.exists() {
-        out_path = canonical_dir.join(format!("{base_name}_{suffix}.mp4"));
+        out_path = output_dir.join(format!("{base_name}_{suffix}.mp4"));
         suffix = suffix.saturating_add(1);
     }
     trim_fmp4_lossless(&canonical_clip, &out_path, start_secs, end_secs)?;

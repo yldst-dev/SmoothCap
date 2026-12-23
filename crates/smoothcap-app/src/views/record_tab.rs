@@ -1036,6 +1036,7 @@ fn render_storage_row(app: &SmoothCapApp, cx: &mut Context<SmoothCapApp>) -> imp
         .child(
             div()
                 .flex_1()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .h(px(30.0))
@@ -1044,10 +1045,15 @@ fn render_storage_row(app: &SmoothCapApp, cx: &mut Context<SmoothCapApp>) -> imp
                 .bg(SmoothCapPalette::well_bg())
                 .border_1()
                 .border_color(SmoothCapPalette::border_strong())
-                .text_size(px(11.5))
-                .text_color(SmoothCapPalette::text_primary())
                 .overflow_hidden()
-                .child(path_str),
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(SmoothCapPalette::text_primary())
+                        .child(path_str),
+                ),
         )
         .child(
             div()

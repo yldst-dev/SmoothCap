@@ -1,8 +1,8 @@
 [package]
 name = "smoothcap-domain"
-version = "1.0.0"
-edition = "2024"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
 
 [dependencies]
 serde.workspace = true

@@ -48,7 +48,8 @@ pub fn render(app: &SmoothCapApp, cx: &mut Context<SmoothCapApp>) -> AnyElement 
             let dur_opt = clip.duration_secs;
             let dur_text = match dur_opt {
                 Some(secs) => format!("{secs:.1}초"),
-                None => "이미지".to_string(),
+                None if clip.is_screenshot => "이미지".to_string(),
+                None => "-".to_string(),
             };
             let size_text = format_bytes_human(clip.size_bytes);
             let row_bg = if idx % 2 == 0 {

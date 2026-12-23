@@ -119,7 +119,11 @@ pub trait PlatformAdapter: Send + Sync {
     fn gpu_encode_utilization_percent(&self) -> f32;
     fn configure_defaults(&self, config: &mut AppConfig) {
         let caps = self.probe_capabilities();
-        if config.encoder_id.is_empty()
+        let encoder_valid = caps
+            .available_encoders
+            .iter()
+            .any(|e| e.id == config.encoder_id);
+        if (config.encoder_id.is_empty() || !encoder_valid)
             && let Some(first) = caps.available_encoders.first()
         {
             config.encoder_id = first.id.clone();

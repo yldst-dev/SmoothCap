@@ -262,6 +262,7 @@ impl RecorderController {
             || prev.rate_control != next.rate_control
             || prev.pacing_mode != next.pacing_mode
             || prev.capture_mode != next.capture_mode
+            || prev.allow_low_level_hook != next.allow_low_level_hook
             || prev.capture_cursor != next.capture_cursor
             || prev.audio.track_mode != next.audio.track_mode
             || prev.audio.bitrate_kbps != next.audio.bitrate_kbps
@@ -650,26 +651,32 @@ impl RecorderController {
             Vec::with_capacity(track_specs.len());
         let mut audio_track_configs: Vec<AudioTrackConfig> = Vec::with_capacity(track_specs.len());
         for (name, enabled, alt_group) in &track_specs {
-            if let Ok(aenc) = self.platform.create_audio_encoder(AudioEncoderStartParams {
+            match self.platform.create_audio_encoder(AudioEncoderStartParams {
                 sample_rate: audio_sample_rate,
                 channels: audio_channels,
                 bitrate_bps: audio_bitrate_bps,
             }) {
-                audio_track_configs.push(AudioTrackConfig {
-                    name: (*name).to_string(),
-                    codec: aenc.codec(),
-                    sample_rate: audio_sample_rate,
-                    channels: audio_channels,
-                    bitrate_bps: audio_bitrate_bps,
-                    audio_specific_config: aenc.audio_specific_config(),
-                    enabled: *enabled,
-                    alternate_group: *alt_group,
-                });
-                audio_encoders.push(aenc);
-            } else {
-                audio_encoders.clear();
-                audio_track_configs.clear();
-                break;
+                Ok(aenc) => {
+                    audio_track_configs.push(AudioTrackConfig {
+                        name: (*name).to_string(),
+                        codec: aenc.codec(),
+                        sample_rate: audio_sample_rate,
+                        channels: audio_channels,
+                        bitrate_bps: audio_bitrate_bps,
+                        audio_specific_config: aenc.audio_specific_config(),
+                        enabled: *enabled,
+                        alternate_group: *alt_group,
+                    });
+                    audio_encoders.push(aenc);
+                }
+                Err(err) => {
+                    let _ = self.event_tx.send(EngineEvent::ToastMessage(format!(
+                        "오디오 인코더 초기화 실패(무음 녹화): {err}"
+                    )));
+                    audio_encoders.clear();
+                    audio_track_configs.clear();
+                    break;
+                }
             }
         }
 
@@ -805,24 +812,42 @@ impl RecorderController {
                     }
                 }
 
-                if screenshot_rx.try_recv().is_ok()
-                    && let Ok(Some((sw, sh, bgra))) = capture.latest_screenshot_bgra()
-                {
-                    let out_dir = config_arc.read().output_dir.clone();
-                    let game = detected_game
-                        .read()
-                        .as_ref()
-                        .map(|g| g.display_title.clone())
-                        .unwrap_or_else(|| "Desktop".to_string());
-                    if let Ok(path) = build_media_output_path(&out_dir, "Shot", &game, "png")
-                        && save_bgra_png(&path, sw, sh, &bgra).is_ok()
-                    {
-                        let updated = scan_library(&out_dir);
-                        *clips_arc.write() = updated.clone();
-                        let _ = event_tx.send(EngineEvent::LibraryUpdated(updated));
-                        let _ = event_tx.send(EngineEvent::ScreenshotSaved(
-                            path.to_string_lossy().into_owned(),
-                        ));
+                if screenshot_rx.try_recv().is_ok() {
+                    match capture.latest_screenshot_bgra() {
+                        Ok(Some((sw, sh, bgra))) => {
+                            let out_dir = config_arc.read().output_dir.clone();
+                            let game = detected_game
+                                .read()
+                                .as_ref()
+                                .map(|g| g.display_title.clone())
+                                .unwrap_or_else(|| "Desktop".to_string());
+                            match build_media_output_path(&out_dir, "Shot", &game, "png").and_then(
+                                |path| {
+                                    save_bgra_png(&path, sw, sh, &bgra)?;
+                                    Ok(path)
+                                },
+                            ) {
+                                Ok(path) => {
+                                    let updated = scan_library(&out_dir);
+                                    *clips_arc.write() = updated.clone();
+                                    let _ = event_tx.send(EngineEvent::LibraryUpdated(updated));
+                                    let _ = event_tx.send(EngineEvent::ScreenshotSaved(
+                                        path.to_string_lossy().into_owned(),
+                                    ));
+                                }
+                                Err(e) => {
+                                    let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+                                }
+                            }
+                        }
+                        Ok(None) => {
+                            let _ = event_tx.send(EngineEvent::Error(
+                                "화면 캡처 프레임을 가져오지 못했습니다".to_string(),
+                            ));
+                        }
+                        Err(e) => {
+                            let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+                        }
                     }
                 }
 
