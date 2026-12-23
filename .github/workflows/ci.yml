@@ -20,7 +20,7 @@ jobs:
     name: macOS (Apple Silicon)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust toolchain
         run: rustup show
       - uses: Swatinem/rust-cache@v2
@@ -35,7 +35,7 @@ jobs:
     name: Windows (x64)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Rust toolchain
         run: rustup show
       - uses: Swatinem/rust-cache@v2
@@ -58,7 +58,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
           Copy-Item "target/release/smoothcap.exe" "artifacts/SmoothCap.exe"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: smoothcap-windows-x64
           path: artifacts/SmoothCap.exe
@@ -69,7 +69,7 @@ jobs:
     name: Linux (x64)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install Linux system libraries
         run: |
           sudo apt-get update
