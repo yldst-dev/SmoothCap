@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/smoothcap-domain",
+    "crates/smoothcap-mux",
+    "crates/smoothcap-engine",
+    "crates/smoothcap-hook-win",
+    "crates/smoothcap-vk-layer",
+    "crates/smoothcap-platform",
+    "crates/smoothcap-app",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+smoothcap-domain = { path = "crates/smoothcap-domain" }
+smoothcap-mux = { path = "crates/smoothcap-mux" }
+smoothcap-engine = { path = "crates/smoothcap-engine" }
+smoothcap-hook-win = { path = "crates/smoothcap-hook-win" }
+smoothcap-vk-layer = { path = "crates/smoothcap-vk-layer" }
+smoothcap-platform = { path = "crates/smoothcap-platform" }
+serde = { version = "1.0", features = ["derive"] }
+thiserror = "2.0"
+crossbeam-channel = "0.5"
+parking_lot = "0.12"
+toml = "0.8"
+dirs = "7.0"
+chrono = "0.4"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+mp4-atom = "0.18.0"
+libloading = "0.9"
+libc = "0.2"
+capture-system-or-process-audio = "1.4.2"
+global-hotkey = "0.11.0"
+gpui-kit = { version = "1.1.0", features = ["component", "assets"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

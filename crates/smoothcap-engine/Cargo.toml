@@ -1,0 +1,17 @@
+[package]
+name = "smoothcap-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+smoothcap-domain.workspace = true
+smoothcap-mux.workspace = true
+capture-system-or-process-audio.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+toml.workspace = true
+dirs.workspace = true
+chrono.workspace = true
+tracing.workspace = true
+serde.workspace = true

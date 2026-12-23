@@ -1,0 +1,18 @@
+name: Feature Request
+description: Propose a new encoder, capture backend, or workflow improvement.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: Explain the recording workflow or hardware limitation this feature addresses.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Outline the desired behavior and affected platforms.
+    validations:
+      required: true

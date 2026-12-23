@@ -1,0 +1,9 @@
+[package]
+name = "smoothcap-domain"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

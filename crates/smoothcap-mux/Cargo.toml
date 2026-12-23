@@ -1,0 +1,10 @@
+[package]
+name = "smoothcap-mux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+smoothcap-domain.workspace = true
+mp4-atom.workspace = true
+image.workspace = true

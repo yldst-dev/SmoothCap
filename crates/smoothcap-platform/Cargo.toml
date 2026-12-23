@@ -1,0 +1,46 @@
+[package]
+name = "smoothcap-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+smoothcap-domain.workspace = true
+crossbeam-channel.workspace = true
+parking_lot.workspace = true
+dirs.workspace = true
+global-hotkey.workspace = true
+
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
+libloading.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cidre = { version = "0.30.1", default-features = false, features = ["app", "at", "mtl", "io_surface", "sc", "vt", "cm", "cv", "cg", "cf", "ns", "dispatch", "objc", "blocks", "macos_14_0"] }
+
+[target.'cfg(windows)'.dependencies]
+smoothcap-hook-win.workspace = true
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_MediaFoundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-capture = "2.0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+smoothcap-vk-layer.workspace = true

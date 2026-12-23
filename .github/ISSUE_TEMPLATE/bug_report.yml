@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a crash, recording defect, audio desync, or UI issue in SmoothCap.
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows 11 / 10 (x64)
+        - Linux (Wayland)
+        - Linux (X11)
+    validations:
+      required: true
+  - type: input
+    id: hardware
+    attributes:
+      label: GPU and Encoder
+      placeholder: "e.g. Apple M1 Pro (VideoToolbox HEVC), RTX 4080 (NVENC AV1)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue and expected behavior clearly.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open SmoothCap
+        2. Select 120 FPS and 1440p
+        3. Start recording
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Diagnostics
+      render: shell

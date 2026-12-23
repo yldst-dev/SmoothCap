@@ -1,0 +1,285 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag name
+        required: true
+        default: v1.0.0
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  prepare:
+    name: Prepare Release Metadata
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="${{ inputs.tag }}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+  build-macos:
+    name: Build macOS (arm64)
+    needs: prepare
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --bin smoothcap
+      - name: Package SmoothCap.app, DMG, and ZIP
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          test -x target/release/smoothcap
+          file target/release/smoothcap
+
+          mkdir -p packaging/AppIcon.iconset
+          sips -z 16 16     crates/smoothcap-app/assets/app-icon.png --out packaging/AppIcon.iconset/icon_16x16.png >/dev/null
+          sips -z 32 32     crates/smoothcap-app/assets/app-icon.png --out packaging/AppIcon.iconset/icon_16x16@2x.png >/dev/null
+          sips -z 32 32     crates/smoothcap-app/assets/app-icon.png --out packaging/AppIcon.iconset/icon_32x32.png >/dev/null
+          sips -z 64 64     crates/smoothcap-app/assets/app-icon.png --out packaging/AppIcon.iconset/icon_32x32@2x.png >/dev/null
+          sips -z 128 128   crates/smoothcap-app/assets/app-icon.png --out packaging/AppIcon.iconset/icon_128x128.png >/dev/null
+          sips -z 256 256   crates/smoothcap-app/assets/app-icon.png --out packaging/AppIcon.iconset/icon_128x128@2x.png >/dev/null
+          sips -z 256 256   crates/smoothcap-app/assets/app-icon.png --out packaging/AppIcon.iconset/icon_256x256.png >/dev/null
+          sips -z 512 512   crates/smoothcap-app/assets/app-icon.png --out packaging/AppIcon.iconset/icon_256x256@2x.png >/dev/null
+          sips -z 512 512   crates/smoothcap-app/assets/app-icon.png --out packaging/AppIcon.iconset/icon_512x512.png >/dev/null
+          sips -z 1024 1024 crates/smoothcap-app/assets/app-icon.png --out packaging/AppIcon.iconset/icon_512x512@2x.png >/dev/null
+          iconutil -c icns packaging/AppIcon.iconset -o packaging/AppIcon.icns
+
+          APP_DIR="packaging/SmoothCap.app"
+          mkdir -p "${APP_DIR}/Contents/MacOS" "${APP_DIR}/Contents/Resources"
+          cp target/release/smoothcap "${APP_DIR}/Contents/MacOS/smoothcap"
+          chmod +x "${APP_DIR}/Contents/MacOS/smoothcap"
+          cp packaging/AppIcon.icns "${APP_DIR}/Contents/Resources/AppIcon.icns"
+
+          cat > "${APP_DIR}/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key>
+            <string>en</string>
+            <key>CFBundleDisplayName</key>
+            <string>SmoothCap</string>
+            <key>CFBundleExecutable</key>
+            <string>smoothcap</string>
+            <key>CFBundleIconFile</key>
+            <string>AppIcon</string>
+            <key>CFBundleIdentifier</key>
+            <string>com.smoothcap.recorder</string>
+            <key>CFBundleInfoDictionaryVersion</key>
+            <string>6.0</string>
+            <key>CFBundleName</key>
+            <string>SmoothCap</string>
+            <key>CFBundlePackageType</key>
+            <string>APPL</string>
+            <key>CFBundleShortVersionString</key>
+            <string>${VERSION}</string>
+            <key>CFBundleVersion</key>
+            <string>${VERSION}</string>
+            <key>LSMinimumSystemVersion</key>
+            <string>14.0</string>
+            <key>NSHighResolutionCapable</key>
+            <true/>
+            <key>NSMicrophoneUsageDescription</key>
+            <string>SmoothCap records microphone audio alongside your gameplay capture.</string>
+            <key>NSScreenCaptureUsageDescription</key>
+            <string>SmoothCap captures high-frame-rate display and game video via ScreenCaptureKit.</string>
+          </dict>
+          </plist>
+          PLIST
+
+          codesign --force --deep --sign - "${APP_DIR}"
+          codesign --verify --deep --strict "${APP_DIR}"
+
+          mkdir -p artifacts packaging/dmg_stage
+          ditto -c -k --sequesterRsrc --keepParent "${APP_DIR}" "artifacts/SmoothCap-${TAG}-macos-arm64.zip"
+          cp -R "${APP_DIR}" packaging/dmg_stage/SmoothCap.app
+          ln -s /Applications packaging/dmg_stage/Applications
+          hdiutil create -volname "SmoothCap ${TAG}" -srcfolder packaging/dmg_stage -ov -format UDZO "artifacts/SmoothCap-${TAG}-macos-arm64.dmg"
+          ls -lh artifacts/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoothcap-macos-arm64
+          path: artifacts/*
+          if-no-files-found: error
+
+  build-windows:
+    name: Build Windows (x64)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary and game hook DLL
+        run: |
+          cargo build --release --bin smoothcap
+          cargo build --release -p smoothcap-hook-win
+      - name: Package Windows ZIP
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "target/release/smoothcap.exe")) { throw "Missing smoothcap.exe" }
+          if (-not (Test-Path "target/release/smoothcap_hook_win.dll")) { throw "Missing smoothcap_hook_win.dll" }
+
+          $stage = "packaging/SmoothCap-$($env:TAG)-windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
+
+          Copy-Item "target/release/smoothcap.exe" "$stage/SmoothCap.exe"
+          Copy-Item "target/release/smoothcap_hook_win.dll" "$stage/smoothcap_hook_win.dll"
+          Copy-Item "crates/smoothcap-app/assets/app-icon.ico" "$stage/app-icon.ico"
+          Copy-Item "LICENSE" "$stage/LICENSE"
+          Copy-Item "README.md" "$stage/README.md"
+
+          Compress-Archive -Path "$stage/*" -DestinationPath "artifacts/SmoothCap-$($env:TAG)-windows-x64.zip" -Force
+          Get-ChildItem artifacts/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoothcap-windows-x64
+          path: artifacts/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (x64)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config cmake \
+            libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-shm0-dev libxcb-randr0-dev \
+            libx11-dev libwayland-dev libvulkan-dev \
+            libssl-dev libdbus-1-dev libasound2-dev
+      - name: Install Rust toolchain
+        run: rustup show
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary and Vulkan implicit layer
+        run: |
+          cargo build --release --bin smoothcap
+          cargo build --release -p smoothcap-vk-layer
+      - name: Package Linux TAR.GZ
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          test -x target/release/smoothcap
+          test -f target/release/libsmoothcap_vk_layer.so
+          file target/release/smoothcap
+          ldd target/release/smoothcap
+
+          STAGE="packaging/SmoothCap-${TAG}-linux-x64"
+          mkdir -p "${STAGE}" artifacts
+          cp target/release/smoothcap "${STAGE}/smoothcap"
+          chmod +x "${STAGE}/smoothcap"
+          cp target/release/libsmoothcap_vk_layer.so "${STAGE}/libsmoothcap_vk_layer.so"
+          cp crates/smoothcap-vk-layer/manifest/VK_LAYER_SMOOTHCAP_capture.json "${STAGE}/VK_LAYER_SMOOTHCAP_capture.json"
+          cp crates/smoothcap-app/assets/app-icon.png "${STAGE}/app-icon.png"
+          cp LICENSE "${STAGE}/LICENSE"
+          cp README.md "${STAGE}/README.md"
+
+          cat > "${STAGE}/smoothcap.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=SmoothCap
+          Comment=High-FPS Zero-Copy Game Screen Recorder
+          Exec=smoothcap
+          Icon=app-icon
+          Categories=AudioVideo;Recorder;Utility;
+          Terminal=false
+          DESKTOP
+
+          tar -C packaging -czf "artifacts/SmoothCap-${TAG}-linux-x64.tar.gz" "SmoothCap-${TAG}-linux-x64"
+          ls -lh artifacts/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoothcap-linux-x64
+          path: artifacts/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs:
+      - prepare
+      - build-macos
+      - build-windows
+      - build-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256 checksums and publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum SmoothCap-* > SHA256SUMS.txt
+          ls -lh
+          cd ..
+
+          cat > release-notes.md <<EOF
+          ## SmoothCap ${TAG}
+
+          Native high-FPS cross-platform game screen recorder built with Rust, GPUI, and GPUI Kit.
+
+          ### Release Artifacts
+
+          - **macOS (Apple Silicon arm64)**: \`SmoothCap-${TAG}-macos-arm64.dmg\` and \`SmoothCap-${TAG}-macos-arm64.zip\` (ad-hoc signed \`SmoothCap.app\` bundle with ScreenCaptureKit, Metal, VideoToolbox, and AudioToolbox support)
+          - **Windows (x64)**: \`SmoothCap-${TAG}-windows-x64.zip\` (\`SmoothCap.exe\`, \`smoothcap_hook_win.dll\`, and \`app-icon.ico\`)
+          - **Linux (x64)**: \`SmoothCap-${TAG}-linux-x64.tar.gz\` (\`smoothcap\`, \`libsmoothcap_vk_layer.so\`, \`VK_LAYER_SMOOTHCAP_capture.json\`, and desktop entry)
+          - **Checksums**: \`SHA256SUMS.txt\`
+
+          ### macOS First Launch
+
+          Because open-source release builds are ad-hoc signed rather than Apple-notarized, run the following command once after copying \`SmoothCap.app\` into \`/Applications\` if Gatekeeper prompts:
+
+          \`\`\`bash
+          xattr -cr /Applications/SmoothCap.app
+          \`\`\`
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+            gh release edit "${TAG}" --title "SmoothCap ${TAG}" --notes-file release-notes.md
+          else
+            gh release create "${TAG}" release-assets/* --title "SmoothCap ${TAG}" --notes-file release-notes.md
+          fi

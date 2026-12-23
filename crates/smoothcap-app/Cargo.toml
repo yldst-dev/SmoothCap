@@ -1,0 +1,17 @@
+[package]
+name = "smoothcap-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "smoothcap"
+path = "src/main.rs"
+
+[dependencies]
+smoothcap-domain.workspace = true
+smoothcap-engine.workspace = true
+smoothcap-platform.workspace = true
+gpui-kit.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
