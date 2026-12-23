@@ -26,6 +26,15 @@ use std::time::{Duration, Instant};
 unsafe extern "C" {
     fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
+    fn CGGetActiveDisplayList(
+        max_displays: u32,
+        active_displays: *mut u32,
+        display_count: *mut u32,
+    ) -> i32;
+    fn CGDisplayIsMain(display: u32) -> u32;
+    fn CGDisplayIsBuiltin(display: u32) -> u32;
+    fn CGDisplayPixelsWide(display: u32) -> usize;
+    fn CGDisplayPixelsHigh(display: u32) -> usize;
     fn CGDisplayCopyDisplayMode(display: u32) -> *const c_void;
     fn CGDisplayModeGetRefreshRate(mode: *const c_void) -> f64;
     fn CGDisplayModeGetPixelWidth(mode: *const c_void) -> usize;
@@ -163,6 +172,11 @@ impl PlatformAdapter for MacOsPlatformAdapter {
         ];
 
         let permissions = self.check_permissions();
+        let available_sources = probe_macos_displays();
+        let (native_width, native_height, max_display_hz) = available_sources
+            .first()
+            .map(|d| (d.width, d.height, d.refresh_hz))
+            .unwrap_or((self.native_width, self.native_height, self.max_hz));
         HardwareCapabilities {
             os_name: if self.is_apple_silicon {
                 "macOS Metal".to_string()
@@ -175,23 +189,17 @@ impl PlatformAdapter for MacOsPlatformAdapter {
                 CaptureBackendKind::Auto,
                 CaptureBackendKind::MacOsScreenCaptureKit,
             ],
-            available_sources: vec![CaptureSourceInfo {
-                id: "main-display".to_string(),
-                title: format!(
-                    "메인 디스플레이 ({}x{} @ {}Hz)",
-                    self.native_width, self.native_height, self.max_hz
-                ),
-                is_display: true,
-                width: self.native_width,
-                height: self.native_height,
-                refresh_hz: self.max_hz,
-            }],
+            available_sources,
             mic_devices: Vec::new(),
-            max_display_hz: self.max_hz,
-            native_width: self.native_width,
-            native_height: self.native_height,
+            max_display_hz,
+            native_width,
+            native_height,
             permissions,
         }
+    }
+
+    fn list_displays(&self) -> Vec<CaptureSourceInfo> {
+        probe_macos_displays()
     }
 
     fn detect_active_game(&self) -> Option<DetectedGame> {
@@ -438,7 +446,12 @@ impl MacOsCaptureSession {
                 "사용 가능한 디스플레이가 없습니다".to_string(),
             ));
         }
-        let display = &displays[0];
+        let target_id = parse_macos_display_id(params.source_id.as_deref());
+        let main_id = cg::DirectDisplayId::main().0;
+        let display = target_id
+            .and_then(|wanted| displays.iter().find(|d| d.display_id().0 == wanted))
+            .or_else(|| displays.iter().find(|d| d.display_id().0 == main_id))
+            .unwrap_or(&displays[0]);
 
         let capture_w = (params.width & !1).max(2) as usize;
         let capture_h = (params.height & !1).max(2) as usize;
@@ -850,9 +863,15 @@ impl Drop for MacOsVideoToolboxEncoder {
     }
 }
 
-fn probe_macos_main_display() -> (u32, u32, u32) {
-    let main = cg::DirectDisplayId::main();
-    let mode = unsafe { CGDisplayCopyDisplayMode(main.0) };
+fn parse_macos_display_id(source_id: Option<&str>) -> Option<u32> {
+    source_id?.strip_prefix("display:")?.parse::<u32>().ok()
+}
+
+fn probe_macos_display_mode(display_id: u32, is_builtin: bool) -> (u32, u32, u32) {
+    let fallback_w = unsafe { CGDisplayPixelsWide(display_id) }.max(1920) as u32;
+    let fallback_h = unsafe { CGDisplayPixelsHigh(display_id) }.max(1080) as u32;
+    let fallback_hz = if is_builtin { 120 } else { 60 };
+    let mode = unsafe { CGDisplayCopyDisplayMode(display_id) };
     if !mode.is_null() {
         let w = unsafe { CGDisplayModeGetPixelWidth(mode) } as u32;
         let h = unsafe { CGDisplayModeGetPixelHeight(mode) } as u32;
@@ -860,25 +879,69 @@ fn probe_macos_main_display() -> (u32, u32, u32) {
         unsafe {
             CGDisplayModeRelease(mode);
         }
-        let safe_w = if w >= 320 {
-            w
-        } else {
-            main.pixels_wide().max(1920) as u32
-        };
-        let safe_h = if h >= 240 {
-            h
-        } else {
-            main.pixels_high().max(1080) as u32
-        };
-        let safe_hz = if hz >= 60 { hz } else { 120 };
+        let safe_w = if w >= 320 { w } else { fallback_w };
+        let safe_h = if h >= 240 { h } else { fallback_h };
+        let safe_hz = if hz >= 30 { hz } else { fallback_hz };
         (safe_w, safe_h, safe_hz)
     } else {
-        (
-            main.pixels_wide().max(1920) as u32,
-            main.pixels_high().max(1080) as u32,
-            120,
-        )
+        (fallback_w, fallback_h, fallback_hz)
     }
+}
+
+fn probe_macos_displays() -> Vec<CaptureSourceInfo> {
+    let mut ids = [0u32; 32];
+    let mut count = 0u32;
+    let rc = unsafe { CGGetActiveDisplayList(ids.len() as u32, ids.as_mut_ptr(), &mut count) };
+    let active_ids: Vec<u32> = if rc == 0 && count > 0 {
+        ids[..(count as usize).min(ids.len())].to_vec()
+    } else {
+        vec![cg::DirectDisplayId::main().0]
+    };
+
+    let mut entries: Vec<(u32, bool, bool, u32, u32, u32)> = active_ids
+        .into_iter()
+        .map(|id| {
+            let is_main = unsafe { CGDisplayIsMain(id) } != 0;
+            let is_builtin = unsafe { CGDisplayIsBuiltin(id) } != 0;
+            let (w, h, hz) = probe_macos_display_mode(id, is_builtin);
+            (id, is_main, is_builtin, w, h, hz)
+        })
+        .collect();
+
+    entries.sort_by_key(|(id, is_main, _, _, _, _)| (!*is_main, *id));
+
+    entries
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (id, is_main, is_builtin, w, h, hz))| {
+            let title = match (is_main, is_builtin) {
+                (true, true) => format!(
+                    "모니터 {} (주 모니터 / 내장)  {}x{} {}Hz",
+                    idx + 1,
+                    w,
+                    h,
+                    hz
+                ),
+                (true, false) => format!("모니터 {} (주 모니터)  {}x{} {}Hz", idx + 1, w, h, hz),
+                (false, true) => format!("모니터 {} (내장)  {}x{} {}Hz", idx + 1, w, h, hz),
+                (false, false) => format!("모니터 {}  {}x{} {}Hz", idx + 1, w, h, hz),
+            };
+            CaptureSourceInfo {
+                id: format!("display:{id}"),
+                title,
+                is_display: true,
+                width: w,
+                height: h,
+                refresh_hz: hz,
+            }
+        })
+        .collect()
+}
+
+fn probe_macos_main_display() -> (u32, u32, u32) {
+    let main = cg::DirectDisplayId::main().0;
+    let is_builtin = unsafe { CGDisplayIsBuiltin(main) } != 0;
+    probe_macos_display_mode(main, is_builtin)
 }
 
 fn probe_macos_chip_name() -> String {
@@ -1216,4 +1279,28 @@ fn extract_asc_from_esds_cookie(cookie: &[u8]) -> Option<Vec<u8>> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_macos_display_ids() {
+        assert_eq!(
+            parse_macos_display_id(Some("display:69733382")),
+            Some(69733382)
+        );
+        assert_eq!(parse_macos_display_id(Some("main-display")), None);
+        assert_eq!(parse_macos_display_id(None), None);
+    }
+
+    #[test]
+    fn probes_at_least_one_active_macos_display() {
+        let displays = probe_macos_displays();
+        assert!(!displays.is_empty());
+        assert!(displays[0].id.starts_with("display:"));
+        assert!(displays[0].width >= 320);
+        assert!(displays[0].height >= 240);
+    }
 }

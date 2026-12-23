@@ -1,8 +1,8 @@
 use crate::config::{AppConfig, CaptureBackendKind, EncoderProfile, RateControlMode};
 use crate::error::DomainError;
 use crate::media::{
-    AudioCodec, CapturedFrame, DetectedGame, EncodedAudioPacket, EncodedVideoPacket,
-    HardwareCapabilities, PermissionStatus,
+    AudioCodec, CaptureSourceInfo, CapturedFrame, DetectedGame, EncodedAudioPacket,
+    EncodedVideoPacket, HardwareCapabilities, PermissionStatus,
 };
 use std::path::{Path, PathBuf};
 
@@ -91,6 +91,9 @@ pub trait CaptureSession: Send {
 
 pub trait PlatformAdapter: Send + Sync {
     fn probe_capabilities(&self) -> HardwareCapabilities;
+    fn list_displays(&self) -> Vec<CaptureSourceInfo> {
+        self.probe_capabilities().available_sources
+    }
     fn detect_active_game(&self) -> Option<DetectedGame>;
     fn check_permissions(&self) -> PermissionStatus;
     fn request_permissions(&self) -> Result<PermissionStatus, DomainError>;
@@ -127,6 +130,15 @@ pub trait PlatformAdapter: Send + Sync {
             && let Some(first) = caps.available_encoders.first()
         {
             config.encoder_id = first.id.clone();
+        }
+        let source_valid = config.selected_source_id.as_deref().is_some_and(|id| {
+            caps.available_sources
+                .iter()
+                .any(|s| s.is_display && s.id == id)
+        });
+        if !source_valid && let Some(primary) = caps.available_sources.iter().find(|s| s.is_display)
+        {
+            config.selected_source_id = Some(primary.id.clone());
         }
     }
 }

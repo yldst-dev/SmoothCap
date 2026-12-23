@@ -23,6 +23,7 @@ fn main() {
         assets::embedded_linux_vk_layer_so(),
         Some(assets::EMBEDDED_LINUX_VK_LAYER_JSON),
     );
+    #[cfg(windows)]
     smoothcap_platform::set_process_app_icon(assets::APP_ICON_PNG_BYTES);
 
     let platform = create_platform_adapter();

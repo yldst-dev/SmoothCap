@@ -452,11 +452,49 @@ fn inspector_row(label: &str, control: AnyElement) -> impl IntoElement {
 
 fn render_inspector_pane(app: &SmoothCapApp, cx: &mut Context<SmoothCapApp>) -> impl IntoElement {
     let active_codec = app.controller.active_encoder_profile().codec;
-    let (min_b, max_b) = app.config.effective_bitrate_bounds(
-        app.capabilities.native_width,
-        app.capabilities.native_height,
-        active_codec,
-    );
+    let (disp_w, disp_h, _) = app
+        .capabilities
+        .active_display_metrics(app.config.selected_source_id.as_deref());
+    let (min_b, max_b) = app
+        .config
+        .effective_bitrate_bounds(disp_w, disp_h, active_codec);
+
+    let display_control = div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Select::new(&app.display_select).small()),
+        )
+        .child(
+            div()
+                .id("btn-refresh-displays")
+                .cursor_pointer()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .size(px(28.0))
+                .rounded(px(4.0))
+                .bg(SmoothCapPalette::control_bg())
+                .border_1()
+                .border_color(SmoothCapPalette::border_strong())
+                .hover(|s| s.bg(SmoothCapPalette::control_hover()))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.refresh_displays(window, cx);
+                }))
+                .child(
+                    svg()
+                        .path(IconName::RefreshCw.path())
+                        .flex_shrink_0()
+                        .size(px(13.0))
+                        .text_color(SmoothCapPalette::text_secondary()),
+                ),
+        )
+        .into_any_element();
 
     let bitrate_control = div()
         .flex()
@@ -496,7 +534,8 @@ fn render_inspector_pane(app: &SmoothCapApp, cx: &mut Context<SmoothCapApp>) -> 
     let mut video_group = div()
         .flex()
         .flex_col()
-        .gap(px(12.0))
+        .gap(px(10.0))
+        .child(inspector_row("모니터", display_control))
         .child(inspector_row("프레임레이트", render_fps_control(app, cx)))
         .child(inspector_row("해상도", render_resolution_control(app, cx)));
 
@@ -513,7 +552,7 @@ fn render_inspector_pane(app: &SmoothCapApp, cx: &mut Context<SmoothCapApp>) -> 
         .flex_col()
         .flex_1()
         .p(px(16.0))
-        .gap(px(18.0))
+        .gap(px(14.0))
         .child(video_group)
         .child(hairline_divider())
         .child(render_audio_mixer(app, cx))

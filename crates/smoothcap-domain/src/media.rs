@@ -219,3 +219,85 @@ pub struct HardwareCapabilities {
     pub native_height: u32,
     pub permissions: PermissionStatus,
 }
+
+impl HardwareCapabilities {
+    pub fn display_sources(&self) -> Vec<&CaptureSourceInfo> {
+        self.available_sources
+            .iter()
+            .filter(|s| s.is_display)
+            .collect()
+    }
+
+    pub fn resolve_display(&self, selected_source_id: Option<&str>) -> Option<&CaptureSourceInfo> {
+        let displays = self.display_sources();
+        if let Some(target_id) = selected_source_id
+            && let Some(found) = displays.iter().copied().find(|s| s.id == target_id)
+        {
+            return Some(found);
+        }
+        displays.first().copied()
+    }
+
+    pub fn active_display_metrics(&self, selected_source_id: Option<&str>) -> (u32, u32, u32) {
+        if let Some(d) = self.resolve_display(selected_source_id) {
+            (d.width.max(320), d.height.max(240), d.refresh_hz.max(30))
+        } else {
+            (
+                self.native_width.max(320),
+                self.native_height.max(240),
+                self.max_display_hz.max(30),
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_caps() -> HardwareCapabilities {
+        HardwareCapabilities {
+            os_name: "TestOS".to_string(),
+            gpu_name: "TestGPU".to_string(),
+            available_encoders: Vec::new(),
+            available_capture_modes: Vec::new(),
+            available_sources: vec![
+                CaptureSourceInfo {
+                    id: "display:1".to_string(),
+                    title: "모니터 1 (주 모니터)  3840x2160 120Hz".to_string(),
+                    is_display: true,
+                    width: 3840,
+                    height: 2160,
+                    refresh_hz: 120,
+                },
+                CaptureSourceInfo {
+                    id: "display:2".to_string(),
+                    title: "모니터 2  2560x1440 240Hz".to_string(),
+                    is_display: true,
+                    width: 2560,
+                    height: 1440,
+                    refresh_hz: 240,
+                },
+            ],
+            mic_devices: Vec::new(),
+            max_display_hz: 120,
+            native_width: 3840,
+            native_height: 2160,
+            permissions: PermissionStatus::default(),
+        }
+    }
+
+    #[test]
+    fn resolves_selected_and_fallback_display_metrics() {
+        let caps = sample_caps();
+        assert_eq!(
+            caps.active_display_metrics(Some("display:2")),
+            (2560, 1440, 240)
+        );
+        assert_eq!(
+            caps.active_display_metrics(Some("display:999")),
+            (3840, 2160, 120)
+        );
+        assert_eq!(caps.active_display_metrics(None), (3840, 2160, 120));
+    }
+}

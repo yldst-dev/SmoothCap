@@ -6,10 +6,10 @@ use crate::storage::{build_media_output_path, load_or_create_config, save_config
 use crossbeam_channel::{Receiver, Sender, bounded, unbounded};
 use parking_lot::{Mutex, RwLock};
 use smoothcap_domain::{
-    AppConfig, AudioEncoderSession, AudioEncoderStartParams, AudioTrackMode, CaptureStartParams,
-    ClipMetadata, DetectedGame, DomainError, EncodedAudioPacket, EncoderProfile,
-    EncoderStartParams, HardwareCapabilities, HotkeyCommand, PlatformAdapter, RecordingState,
-    TelemetrySnapshot, VideoCodec,
+    AppConfig, AudioEncoderSession, AudioEncoderStartParams, AudioTrackMode, CaptureSourceInfo,
+    CaptureStartParams, ClipMetadata, DetectedGame, DomainError, EncodedAudioPacket,
+    EncoderProfile, EncoderStartParams, HardwareCapabilities, HotkeyCommand, PlatformAdapter,
+    RecordingState, TelemetrySnapshot, VideoCodec,
 };
 use smoothcap_mux::{
     AudioTrackConfig, FragmentedMp4Muxer, MuxConfig, save_bgra_png, write_packets_to_fmp4,
@@ -231,10 +231,10 @@ impl RecorderController {
             .map(|e| e.codec)
             .unwrap_or(VideoCodec::Hevc);
 
-        let (min_b, max_b) =
-            next.effective_bitrate_bounds(caps.native_width, caps.native_height, codec);
+        let (disp_w, disp_h, _) = caps.active_display_metrics(next.selected_source_id.as_deref());
+        let (min_b, max_b) = next.effective_bitrate_bounds(disp_w, disp_h, codec);
         next.bitrate_mbps = next.bitrate_mbps.clamp(min_b, max_b);
-        next.validate(caps.native_width, caps.native_height, codec)?;
+        next.validate(disp_w, disp_h, codec)?;
 
         *self.config.write() = next.clone();
         if persist {
@@ -257,6 +257,7 @@ impl RecorderController {
 
         let pipeline_settings_changed = prev.fps != next.fps
             || prev.resolution != next.resolution
+            || prev.selected_source_id != next.selected_source_id
             || prev.encoder_id != next.encoder_id
             || prev.bitrate_mbps != next.bitrate_mbps
             || prev.rate_control != next.rate_control
@@ -442,9 +443,8 @@ impl RecorderController {
 
         let cfg = self.config();
         let caps = self.capabilities();
-        let (width, height) = cfg
-            .resolution
-            .resolve(caps.native_width, caps.native_height);
+        let (disp_w, disp_h, _) = caps.active_display_metrics(cfg.selected_source_id.as_deref());
+        let (width, height) = cfg.resolution.resolve(disp_w, disp_h);
         let mut capture = self.platform.start_capture(CaptureStartParams {
             mode: cfg.capture_mode,
             source_id: cfg.selected_source_id.clone(),
@@ -511,6 +511,32 @@ impl RecorderController {
         self.platform.pick_output_folder(&dir)
     }
 
+    pub fn refresh_displays(&self) -> Vec<CaptureSourceInfo> {
+        let displays = self.platform.list_displays();
+        if displays.is_empty() {
+            return self.capabilities.read().available_sources.clone();
+        }
+        {
+            let mut caps = self.capabilities.write();
+            caps.available_sources = displays.clone();
+            if let Some(primary) = displays.iter().find(|s| s.is_display) {
+                caps.native_width = primary.width;
+                caps.native_height = primary.height;
+                caps.max_display_hz = primary.refresh_hz;
+            }
+        }
+        let mut cfg = self.config.write();
+        let still_present = cfg
+            .selected_source_id
+            .as_deref()
+            .is_some_and(|id| displays.iter().any(|s| s.is_display && s.id == id));
+        if !still_present && let Some(primary) = displays.iter().find(|s| s.is_display) {
+            cfg.selected_source_id = Some(primary.id.clone());
+            let _ = save_config(&cfg);
+        }
+        displays
+    }
+
     pub fn refresh_library(&self) {
         let dir = self.config().output_dir;
         let clips = scan_library(&dir);
@@ -563,7 +589,9 @@ impl RecorderController {
         let capabilities = Arc::clone(&self.capabilities);
 
         let handle = thread::spawn(move || {
+            let mut poll_cycle: u64 = 0;
             while running.load(Ordering::Relaxed) {
+                poll_cycle = poll_cycle.wrapping_add(1);
                 let output_dir = config.read().output_dir.clone();
                 let free_bytes = platform.disk_free_bytes(&output_dir);
                 let mem_mb = platform.process_memory_mb();
@@ -572,7 +600,30 @@ impl RecorderController {
                 let perms = platform.check_permissions();
 
                 *detected.write() = game;
-                capabilities.write().permissions = perms;
+                {
+                    let mut caps = capabilities.write();
+                    caps.permissions = perms;
+                    if poll_cycle.is_multiple_of(2) {
+                        let displays = platform.list_displays();
+                        if !displays.is_empty() && displays != caps.available_sources {
+                            if let Some(primary) = displays.iter().find(|s| s.is_display) {
+                                caps.native_width = primary.width;
+                                caps.native_height = primary.height;
+                                caps.max_display_hz = primary.refresh_hz;
+                            }
+                            caps.available_sources = displays.clone();
+                            let mut cfg_guard = config.write();
+                            let valid = cfg_guard.selected_source_id.as_deref().is_some_and(|id| {
+                                displays.iter().any(|s| s.is_display && s.id == id)
+                            });
+                            if !valid && let Some(primary) = displays.iter().find(|s| s.is_display)
+                            {
+                                cfg_guard.selected_source_id = Some(primary.id.clone());
+                                let _ = save_config(&cfg_guard);
+                            }
+                        }
+                    }
+                }
                 {
                     let mut t = telemetry.write();
                     t.disk_free_bytes = free_bytes;
@@ -598,9 +649,8 @@ impl RecorderController {
         let cfg = self.config();
         let caps = self.capabilities();
         let profile = self.active_encoder_profile();
-        let (raw_w, raw_h) = cfg
-            .resolution
-            .resolve(caps.native_width, caps.native_height);
+        let (disp_w, disp_h, _) = caps.active_display_metrics(cfg.selected_source_id.as_deref());
+        let (raw_w, raw_h) = cfg.resolution.resolve(disp_w, disp_h);
         let width = (raw_w & !1).max(2);
         let height = (raw_h & !1).max(2);
         let fps = cfg.fps.fps();

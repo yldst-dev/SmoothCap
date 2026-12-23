@@ -40,6 +40,7 @@ SmoothCap is a native desktop game screen recorder engineered for ultra-smooth `
 
 ## Key Features
 
+- **Multi-Monitor Selection**: Enumerate and switch between connected displays across macOS (`ScreenCaptureKit` display IDs), Windows (`HMONITOR` / `\\.\DISPLAYx` across WGC and DXGI), and Linux (`xrandr` / DRM connectors) with automatic hot-plug detection and per-monitor native resolution & bitrate scaling.
 - **High-Frame-Rate Capture**: Native `60`, `120`, and `240 FPS` presets plus custom refresh targets (`30 / 60 / 120 / 144 / 165 / 240 / 360 Hz`) with CFR/VFR frame pacing.
 - **Full Resolution & Bitrate Control**: Native display, `4K`, `1440p`, `1080p`, ultrawide (`3440x1440`, `5120x1440`), `2560x1600`, `720p`, and `8K` presets with `VBR`, `CBR`, and `CQP` rate control.
 - **Zero-Copy Hardware Pipelines**:

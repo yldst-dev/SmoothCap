@@ -12,6 +12,9 @@ use smoothcap_domain::calculator::{estimate_recording_hours, format_bytes_human}
 
 impl Render for SmoothCapApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.displays_sync_needed {
+            self.sync_display_select(window, cx);
+        }
         let content = match self.active_tab {
             ActiveTab::Record => record_tab::render(self, cx),
             ActiveTab::Library => library_tab::render(self, cx),
@@ -114,6 +117,9 @@ fn render_workspace_bar(
         );
     }
 
+    let (disp_w, disp_h, disp_hz) = app
+        .capabilities
+        .active_display_metrics(app.config.selected_source_id.as_deref());
     let status_text = if is_recording {
         let (rec_str, _, _, _) = app.status_badge_parts();
         rec_str
@@ -125,10 +131,7 @@ fn render_workspace_bar(
             ),
             None => format!(
                 "{} 준비됨  {}x{} {}Hz",
-                app.capabilities.os_name,
-                app.capabilities.native_width,
-                app.capabilities.native_height,
-                app.capabilities.max_display_hz
+                app.capabilities.os_name, disp_w, disp_h, disp_hz
             ),
         }
     };

@@ -2,6 +2,24 @@
 
 All notable changes to SmoothCap are documented in this file.
 
+## [1.0.2] - 2026-12-24
+
+### Added
+- Multi-monitor display selection across macOS, Windows, and Linux with live display hot-plug refresh and manual refresh button in the capture inspector.
+- macOS `CGGetActiveDisplayList` + `SCDisplay` ID matching for targeted multi-monitor recording and screenshots.
+- Windows stable `\\.\DISPLAYx` monitor resolution across both Windows Graphics Capture (`HMONITOR`) and DXGI Desktop Duplication (with automatic WGC fallback for cross-adapter monitors).
+- Linux multi-monitor discovery via `xrandr --query` and `/sys/class/drm` sysfs connector probing.
+- Dynamic `Native` resolution, bitrate bounds, and workspace status bar metrics synced to the selected monitor.
+
+### Fixed
+- Fixed macOS startup panic (`platform ivar is missing`) caused by initializing `NSApplication` before `gpui_kit::application()` created `GPUIApplication`.
+
+## [1.0.1] - 2026-12-24
+
+### Changed
+- Improved Windows runtime stability, encoder pipeline, single-file packaging, embedded app icon, and Pretendard typography.
+- Upgraded GitHub Actions workflows to Node 24 compatible action versions.
+
 ## [1.0.0] - 2026-12-24
 
 ### Added

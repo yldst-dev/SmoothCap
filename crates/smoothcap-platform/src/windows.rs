@@ -753,47 +753,12 @@ impl PlatformAdapter for WindowsPlatformAdapter {
             });
         }
 
-        let monitors = probe_windows_monitors();
-        let available_sources = if monitors.is_empty() {
-            vec![CaptureSourceInfo {
-                id: "primary-monitor".to_string(),
-                title: format!(
-                    "주 모니터 ({}x{} @ {}Hz)",
-                    self.native_width, self.native_height, self.max_hz
-                ),
-                is_display: true,
-                width: self.native_width,
-                height: self.native_height,
-                refresh_hz: self.max_hz,
-            }]
-        } else {
-            monitors
-                .iter()
-                .enumerate()
-                .map(|(idx, m)| CaptureSourceInfo {
-                    id: if idx == 0 {
-                        "primary-monitor".to_string()
-                    } else {
-                        format!("monitor-{idx}")
-                    },
-                    title: if m.is_primary {
-                        format!("주 모니터 ({}x{} @ {}Hz)", m.width, m.height, m.refresh_hz)
-                    } else {
-                        format!(
-                            "모니터 {} ({}x{} @ {}Hz)",
-                            idx + 1,
-                            m.width,
-                            m.height,
-                            m.refresh_hz
-                        )
-                    },
-                    is_display: true,
-                    width: m.width,
-                    height: m.height,
-                    refresh_hz: m.refresh_hz,
-                })
-                .collect()
-        };
+        let available_sources =
+            probe_windows_display_sources(self.native_width, self.native_height, self.max_hz);
+        let (native_width, native_height, max_display_hz) = available_sources
+            .first()
+            .map(|d| (d.width, d.height, d.refresh_hz))
+            .unwrap_or((self.native_width, self.native_height, self.max_hz));
 
         HardwareCapabilities {
             os_name: "Windows".to_string(),
@@ -807,11 +772,15 @@ impl PlatformAdapter for WindowsPlatformAdapter {
             ],
             available_sources,
             mic_devices: Vec::new(),
-            max_display_hz: self.max_hz,
-            native_width: self.native_width,
-            native_height: self.native_height,
+            max_display_hz,
+            native_width,
+            native_height,
             permissions: PermissionStatus::default(),
         }
+    }
+
+    fn list_displays(&self) -> Vec<CaptureSourceInfo> {
+        probe_windows_display_sources(self.native_width, self.native_height, self.max_hz)
     }
 
     fn detect_active_game(&self) -> Option<DetectedGame> {
@@ -1122,6 +1091,8 @@ struct WindowsMonitorInfo {
     hmonitor: isize,
     device_name: String,
     is_primary: bool,
+    left: i32,
+    top: i32,
     width: u32,
     height: u32,
     refresh_hz: u32,
@@ -1176,6 +1147,8 @@ unsafe extern "system" fn enum_monitor_cb(
             hmonitor: hmonitor.0 as isize,
             device_name,
             is_primary,
+            left: rect.left,
+            top: rect.top,
             width,
             height,
             refresh_hz,
@@ -1190,21 +1163,96 @@ fn probe_windows_monitors() -> Vec<WindowsMonitorInfo> {
     unsafe {
         let _ = EnumDisplayMonitors(None, None, Some(enum_monitor_cb), LPARAM(ptr));
     }
-    monitors.sort_by_key(|m| !m.is_primary);
+    monitors.sort_by(|a, b| {
+        (!a.is_primary)
+            .cmp(&(!b.is_primary))
+            .then_with(|| a.left.cmp(&b.left))
+            .then_with(|| a.top.cmp(&b.top))
+            .then_with(|| a.device_name.cmp(&b.device_name))
+    });
     monitors
+}
+
+fn probe_windows_display_sources(
+    fallback_w: u32,
+    fallback_h: u32,
+    fallback_hz: u32,
+) -> Vec<CaptureSourceInfo> {
+    let monitors = probe_windows_monitors();
+    if monitors.is_empty() {
+        return vec![CaptureSourceInfo {
+            id: "primary-monitor".to_string(),
+            title: format!("모니터 1 (주 모니터)  {fallback_w}x{fallback_h} {fallback_hz}Hz"),
+            is_display: true,
+            width: fallback_w,
+            height: fallback_h,
+            refresh_hz: fallback_hz,
+        }];
+    }
+    monitors
+        .iter()
+        .enumerate()
+        .map(|(idx, m)| CaptureSourceInfo {
+            id: format!("win-display:{}", m.device_name),
+            title: if m.is_primary {
+                format!(
+                    "모니터 {} (주 모니터)  {}x{} {}Hz",
+                    idx + 1,
+                    m.width,
+                    m.height,
+                    m.refresh_hz
+                )
+            } else {
+                format!(
+                    "모니터 {}  {}x{} {}Hz",
+                    idx + 1,
+                    m.width,
+                    m.height,
+                    m.refresh_hz
+                )
+            },
+            is_display: true,
+            width: m.width,
+            height: m.height,
+            refresh_hz: m.refresh_hz,
+        })
+        .collect()
+}
+
+fn resolve_windows_monitor<'a>(
+    monitors: &'a [WindowsMonitorInfo],
+    source_id: Option<&str>,
+) -> Option<&'a WindowsMonitorInfo> {
+    if let Some(id) = source_id {
+        if let Some(dev_name) = id.strip_prefix("win-display:")
+            && let Some(found) = monitors
+                .iter()
+                .find(|m| m.device_name.eq_ignore_ascii_case(dev_name))
+        {
+            return Some(found);
+        }
+        if id == "primary-monitor"
+            && let Some(primary) = monitors.iter().find(|m| m.is_primary)
+        {
+            return Some(primary);
+        }
+        if let Some(idx_str) = id.strip_prefix("monitor-")
+            && let Ok(idx) = idx_str.parse::<usize>()
+            && let Some(found) = monitors.get(idx)
+        {
+            return Some(found);
+        }
+    }
+    monitors
+        .iter()
+        .find(|m| m.is_primary)
+        .or_else(|| monitors.first())
 }
 
 fn resolve_monitor_handle(source_id: Option<&str>) -> HMONITOR {
     let monitors = probe_windows_monitors();
-    if let Some(id) = source_id
-        && let Some(idx_str) = id.strip_prefix("monitor-")
-        && let Ok(idx) = idx_str.parse::<usize>()
-        && let Some(m) = monitors.get(idx)
-    {
+    if let Some(m) = resolve_windows_monitor(&monitors, source_id) {
         return HMONITOR(m.hmonitor as *mut std::ffi::c_void);
-    }
-    if let Some(primary) = monitors.first() {
-        return HMONITOR(primary.hmonitor as *mut std::ffi::c_void);
     }
     unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
 }
@@ -1343,9 +1391,17 @@ impl DxgiDuplicationCaptureSession {
             idx += 1;
         }
 
-        let output1 = matched_output.or(first_output).ok_or_else(|| {
-            DomainError::UnsupportedHardware("DXGI 출력 모니터를 찾지 못했습니다".to_string())
-        })?;
+        let output1 = if target_device_name.is_some() {
+            matched_output.ok_or_else(|| {
+                DomainError::UnsupportedHardware(
+                    "선택한 모니터가 현재 DXGI 어댑터에 연결되어 있지 않습니다".to_string(),
+                )
+            })?
+        } else {
+            first_output.ok_or_else(|| {
+                DomainError::UnsupportedHardware("DXGI 출력 모니터를 찾지 못했습니다".to_string())
+            })?
+        };
         unsafe { output1.DuplicateOutput(device) }.map_err(|e| {
             DomainError::UnsupportedHardware(format!("DXGI Desktop Duplication 초기화 실패: {e}"))
         })
@@ -1358,13 +1414,7 @@ impl DxgiDuplicationCaptureSession {
     ) -> Result<Self, DomainError> {
         ensure_thread_winrt_mta();
         let monitors = probe_windows_monitors();
-        let target_device_name = params
-            .source_id
-            .as_deref()
-            .and_then(|id| id.strip_prefix("monitor-"))
-            .and_then(|s| s.parse::<usize>().ok())
-            .and_then(|i| monitors.get(i))
-            .or_else(|| monitors.first())
+        let target_device_name = resolve_windows_monitor(&monitors, params.source_id.as_deref())
             .map(|m| m.device_name.clone());
 
         let initial_dupl =
@@ -1716,7 +1766,7 @@ impl WgcCaptureSession {
         let monitor = resolve_monitor_handle(params.source_id.as_deref());
         if monitor.is_invalid() {
             return Err(DomainError::Engine(
-                "주 모니터 탐색에 실패했습니다".to_string(),
+                "선택한 모니터 탐색에 실패했습니다".to_string(),
             ));
         }
 
@@ -3620,5 +3670,50 @@ mod tests {
             Some(EncoderBackendKind::IntelQuickSync)
         );
         assert_eq!(classify_mft_backend("Microsoft HEVC DX12 Encoder"), None);
+    }
+
+    #[test]
+    fn resolves_windows_multi_monitor_identifiers() {
+        let monitors = vec![
+            WindowsMonitorInfo {
+                hmonitor: 101,
+                device_name: r"\\.\DISPLAY1".to_string(),
+                is_primary: true,
+                left: 0,
+                top: 0,
+                width: 3840,
+                height: 2160,
+                refresh_hz: 120,
+            },
+            WindowsMonitorInfo {
+                hmonitor: 202,
+                device_name: r"\\.\DISPLAY2".to_string(),
+                is_primary: false,
+                left: 3840,
+                top: 0,
+                width: 2560,
+                height: 1440,
+                refresh_hz: 240,
+            },
+        ];
+
+        assert_eq!(
+            resolve_windows_monitor(&monitors, Some(r"win-display:\\.\DISPLAY2"))
+                .map(|m| m.hmonitor),
+            Some(202)
+        );
+        assert_eq!(
+            resolve_windows_monitor(&monitors, Some("monitor-1")).map(|m| m.hmonitor),
+            Some(202)
+        );
+        assert_eq!(
+            resolve_windows_monitor(&monitors, Some("primary-monitor")).map(|m| m.hmonitor),
+            Some(101)
+        );
+        assert_eq!(
+            resolve_windows_monitor(&monitors, Some(r"win-display:\\.\DISPLAY9"))
+                .map(|m| m.hmonitor),
+            Some(101)
+        );
     }
 }

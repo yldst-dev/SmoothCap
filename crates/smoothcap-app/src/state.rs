@@ -41,6 +41,8 @@ pub struct SmoothCapApp {
     pub system_vol_slider: Entity<SliderState>,
     pub mic_vol_slider: Entity<SliderState>,
     pub replay_duration_slider: Entity<SliderState>,
+    pub display_select: Entity<SelectState<SearchableVec<String>>>,
+    pub displays_sync_needed: bool,
     pub encoder_select: Entity<SelectState<SearchableVec<String>>>,
     pub mic_select: Entity<SelectState<SearchableVec<String>>>,
     _subscriptions: Vec<Subscription>,
@@ -65,11 +67,9 @@ impl SmoothCapApp {
         let hotkeys = HotkeyService::start(&config.hotkeys);
 
         let active_codec = controller.active_encoder_profile().codec;
-        let (min_b, max_b) = config.effective_bitrate_bounds(
-            capabilities.native_width,
-            capabilities.native_height,
-            active_codec,
-        );
+        let (disp_w, disp_h, _) =
+            capabilities.active_display_metrics(config.selected_source_id.as_deref());
+        let (min_b, max_b) = config.effective_bitrate_bounds(disp_w, disp_h, active_codec);
 
         let bitrate_slider = cx.new(|_| {
             SliderState::new()
@@ -101,6 +101,18 @@ impl SmoothCapApp {
                 .max(1200.0)
                 .step(15.0)
                 .default_value(config.replay.duration_secs as f32)
+        });
+
+        let display_names = display_source_titles(&capabilities);
+        let selected_disp_idx =
+            selected_display_index(&capabilities, config.selected_source_id.as_deref());
+        let display_select = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(display_names),
+                Some(IndexPath::new(selected_disp_idx)),
+                window,
+                cx,
+            )
         });
 
         let encoder_names: Vec<String> = capabilities
@@ -242,6 +254,39 @@ impl SmoothCapApp {
         ));
 
         subscriptions.push(cx.subscribe_in(
+            &display_select,
+            window,
+            |this, _, event: &SelectEvent<SearchableVec<String>>, window, cx| {
+                if let SelectEvent::Confirm(Some(display_title)) = event {
+                    if matches!(
+                        this.state,
+                        RecordingState::Recording { .. } | RecordingState::Preparing
+                    ) {
+                        this.sync_display_select(window, cx);
+                        this.set_toast("녹화 중에는 모니터를 변경할 수 없습니다");
+                        cx.notify();
+                        return;
+                    }
+                    if let Some(source) = this
+                        .capabilities
+                        .available_sources
+                        .iter()
+                        .find(|s| s.is_display && &s.title == display_title)
+                        .cloned()
+                        && this
+                            .controller
+                            .update_config(|c| c.selected_source_id = Some(source.id.clone()))
+                            .is_ok()
+                    {
+                        this.config = this.controller.config();
+                        this.sync_bitrate_slider_bounds(window, cx);
+                        cx.notify();
+                    }
+                }
+            },
+        ));
+
+        subscriptions.push(cx.subscribe_in(
             &encoder_select,
             window,
             |this, _, event: &SelectEvent<SearchableVec<String>>, window, cx| {
@@ -332,6 +377,8 @@ impl SmoothCapApp {
             system_vol_slider,
             mic_vol_slider,
             replay_duration_slider,
+            display_select,
+            displays_sync_needed: false,
             encoder_select,
             mic_select,
             _subscriptions: subscriptions,
@@ -413,10 +460,13 @@ impl SmoothCapApp {
             let next_replay = self.controller.is_replay_armed();
             let is_recording = matches!(next_state, RecordingState::Recording { .. });
 
+            let sources_changed =
+                next_caps.available_sources != self.capabilities.available_sources;
             let status_changed = is_recording
                 || next_state != self.state
                 || next_game != self.detected_game
                 || next_caps.permissions != self.capabilities.permissions
+                || sources_changed
                 || next_replay != self.replay_armed
                 || next_telemetry.disk_free_bytes != self.telemetry.disk_free_bytes
                 || next_telemetry.replay_buffer_bytes != self.telemetry.replay_buffer_bytes;
@@ -426,6 +476,10 @@ impl SmoothCapApp {
                 self.telemetry = next_telemetry;
                 self.detected_game = next_game;
                 self.capabilities = next_caps;
+                if sources_changed {
+                    self.config = self.controller.config();
+                    self.displays_sync_needed = true;
+                }
                 self.replay_armed = next_replay;
                 dirty = true;
             }
@@ -436,13 +490,36 @@ impl SmoothCapApp {
         }
     }
 
+    pub fn sync_display_select(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.displays_sync_needed = false;
+        let titles = display_source_titles(&self.capabilities);
+        let idx = selected_display_index(
+            &self.capabilities,
+            self.config.selected_source_id.as_deref(),
+        );
+        self.display_select.update(cx, |sel, cx| {
+            sel.set_items(SearchableVec::new(titles), window, cx);
+            sel.set_selected_index(Some(IndexPath::new(idx)), window, cx);
+        });
+        self.sync_bitrate_slider_bounds(window, cx);
+    }
+
+    pub fn refresh_displays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let displays = self.controller.refresh_displays();
+        self.capabilities = self.controller.capabilities();
+        self.config = self.controller.config();
+        self.sync_display_select(window, cx);
+        let count = displays.iter().filter(|s| s.is_display).count();
+        self.set_toast(format!("모니터 목록을 새로고침했습니다 ({count}개)"));
+        cx.notify();
+    }
+
     pub fn sync_bitrate_slider_bounds(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let codec = self.controller.active_encoder_profile().codec;
-        let (min_b, max_b) = self.config.effective_bitrate_bounds(
-            self.capabilities.native_width,
-            self.capabilities.native_height,
-            codec,
-        );
+        let (disp_w, disp_h, _) = self
+            .capabilities
+            .active_display_metrics(self.config.selected_source_id.as_deref());
+        let (min_b, max_b) = self.config.effective_bitrate_bounds(disp_w, disp_h, codec);
         let current = self.config.bitrate_mbps.clamp(min_b, max_b);
         self.bitrate_slider.update(cx, |s, cx| {
             s.set_min(min_b as f32, window, cx);
@@ -872,6 +949,32 @@ impl SmoothCapApp {
             ),
         }
     }
+}
+
+fn display_source_titles(caps: &HardwareCapabilities) -> Vec<String> {
+    let titles: Vec<String> = caps
+        .display_sources()
+        .into_iter()
+        .map(|s| s.title.clone())
+        .collect();
+    if titles.is_empty() {
+        vec![format!(
+            "모니터 1 (주 모니터)  {}x{} {}Hz",
+            caps.native_width, caps.native_height, caps.max_display_hz
+        )]
+    } else {
+        titles
+    }
+}
+
+fn selected_display_index(caps: &HardwareCapabilities, selected_id: Option<&str>) -> usize {
+    let displays = caps.display_sources();
+    if let Some(id) = selected_id
+        && let Some(pos) = displays.iter().position(|s| s.id == id)
+    {
+        return pos;
+    }
+    0
 }
 
 fn short_name(full: &str) -> String {
