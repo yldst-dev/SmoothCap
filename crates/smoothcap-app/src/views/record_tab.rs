@@ -62,9 +62,12 @@ fn hairline_divider() -> impl IntoElement {
 
 fn render_transport_pane(app: &SmoothCapApp, cx: &mut Context<SmoothCapApp>) -> impl IntoElement {
     let is_recording = matches!(app.state, RecordingState::Recording { .. });
+    let is_preparing = matches!(app.state, RecordingState::Preparing);
     let (timecode, live_tc) = app.recording_timecode();
     let rec_label = if is_recording {
         "녹화 중지"
+    } else if is_preparing {
+        "녹화 준비 중..."
     } else {
         "녹화 시작"
     };

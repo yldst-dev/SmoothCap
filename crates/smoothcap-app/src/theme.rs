@@ -1,5 +1,41 @@
 use gpui_kit::component::Theme;
-use gpui_kit::{App, Hsla, px, rgb};
+use gpui_kit::{App, FontWeight, Hsla, px, rgb};
+
+pub const APP_FONT_FAMILY: &str = crate::assets::PRETENDARD_FONT_FAMILY;
+
+/// Registers the bundled static Pretendard fonts with GPUI's platform text system
+/// and eagerly resolves all bundled weights so Pretendard is active before the
+/// first window opens.
+pub fn register_app_fonts(cx: &App) {
+    if let Err(err) = cx
+        .text_system()
+        .add_fonts(crate::assets::embedded_font_bytes())
+    {
+        tracing::error!("Failed to register embedded Pretendard fonts: {err:#}");
+        return;
+    }
+
+    for weight in [
+        FontWeight::NORMAL,
+        FontWeight::MEDIUM,
+        FontWeight::SEMIBOLD,
+        FontWeight::BOLD,
+    ] {
+        let mut requested = gpui_kit::font(APP_FONT_FAMILY);
+        requested.weight = weight;
+        let id = cx.text_system().resolve_font(&requested);
+        if let Some(resolved) = cx.text_system().get_font_for_id(id)
+            && !resolved.family.eq_ignore_ascii_case(APP_FONT_FAMILY)
+        {
+            tracing::warn!(
+                requested = APP_FONT_FAMILY,
+                resolved = %resolved.family,
+                ?weight,
+                "Embedded Pretendard font resolved to an unexpected family"
+            );
+        }
+    }
+}
 
 pub struct SmoothCapPalette;
 
@@ -107,6 +143,8 @@ impl SmoothCapPalette {
 
 pub fn apply_adobe_theme(cx: &mut App) {
     Theme::update(cx, |theme| {
+        theme.font_family = APP_FONT_FAMILY.into();
+        theme.mono_font_family = APP_FONT_FAMILY.into();
         theme.radius = px(4.0);
         theme.radius_lg = px(5.0);
 

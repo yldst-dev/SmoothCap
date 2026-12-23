@@ -228,6 +228,7 @@ impl PlatformAdapter for LinuxPlatformAdapter {
         params: CaptureStartParams,
     ) -> Result<Box<dyn CaptureSession>, DomainError> {
         if params.mode == CaptureBackendKind::LinuxVulkanLayer && params.allow_low_level_hook {
+            let _ = crate::ensure_linux_vk_layer_available();
             let rx = VulkanDmaBufReceiver::bind(default_ipc_socket_path())?;
             return Ok(Box::new(LinuxVulkanLayerSession {
                 receiver: rx,

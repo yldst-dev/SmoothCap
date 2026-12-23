@@ -43,6 +43,27 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Run tests
         run: cargo test --workspace
+      - name: Build single-file Windows EXE
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --release -p smoothcap-hook-win
+          if (-not (Test-Path "target/release/smoothcap_hook_win.dll")) { throw "Missing smoothcap_hook_win.dll" }
+          $env:SMOOTHCAP_EMBED_HOOK_DLL = (Resolve-Path "target/release/smoothcap_hook_win.dll").Path
+          cargo build --release --bin smoothcap
+          if (-not (Test-Path "target/release/smoothcap.exe")) { throw "Missing smoothcap.exe" }
+          $ver = (Get-Item "target/release/smoothcap.exe").VersionInfo
+          if ($ver.ProductName -ne "SmoothCap") {
+            throw "Embedded VERSIONINFO missing or unexpected ProductName: '$($ver.ProductName)'"
+          }
+          New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
+          Copy-Item "target/release/smoothcap.exe" "artifacts/SmoothCap.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoothcap-windows-x64
+          path: artifacts/SmoothCap.exe
+          retention-days: 14
+          if-no-files-found: error
 
   check-linux:
     name: Linux (x64)

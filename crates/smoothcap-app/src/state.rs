@@ -12,7 +12,7 @@ use smoothcap_engine::{EngineEvent, RecorderController};
 use smoothcap_platform::hotkeys::HotkeyService;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveTab {
@@ -36,6 +36,7 @@ pub struct SmoothCapApp {
     pub custom_width: u32,
     pub custom_height: u32,
     pub toast_message: Option<String>,
+    pub toast_expires_at: Option<Instant>,
     pub bitrate_slider: Entity<SliderState>,
     pub system_vol_slider: Entity<SliderState>,
     pub mic_vol_slider: Entity<SliderState>,
@@ -326,6 +327,7 @@ impl SmoothCapApp {
             custom_width: cw,
             custom_height: ch,
             toast_message: None,
+            toast_expires_at: None,
             bitrate_slider,
             system_vol_slider,
             mic_vol_slider,
@@ -336,8 +338,26 @@ impl SmoothCapApp {
         }
     }
 
+    pub fn set_toast(&mut self, msg: impl Into<String>) {
+        self.toast_message = Some(msg.into());
+        self.toast_expires_at = Some(Instant::now() + Duration::from_secs(4));
+    }
+
+    pub fn set_error_toast(&mut self, msg: impl Into<String>) {
+        self.toast_message = Some(msg.into());
+        self.toast_expires_at = Some(Instant::now() + Duration::from_secs(6));
+    }
+
     fn poll_runtime_state(&mut self, tick_count: u64, cx: &mut Context<Self>) {
         let mut dirty = false;
+
+        if let Some(expires_at) = self.toast_expires_at
+            && Instant::now() >= expires_at
+        {
+            self.toast_message = None;
+            self.toast_expires_at = None;
+            dirty = true;
+        }
 
         for cmd in self.hotkeys.poll_commands() {
             match cmd {
@@ -350,23 +370,23 @@ impl SmoothCapApp {
 
         for ev in self.controller.drain_events() {
             match ev {
-                EngineEvent::RecordingStarted(p) => {
-                    self.toast_message = Some(format!("녹화 시작: {}", short_name(&p)));
+                EngineEvent::RecordingStarted(_) => {
+                    self.set_toast("녹화 시작됨");
                 }
                 EngineEvent::RecordingStopped(p) => {
-                    self.toast_message = Some(format!("녹화 저장 완료: {}", short_name(&p)));
+                    self.set_toast(format!("저장 완료: {}", short_name(&p)));
                 }
                 EngineEvent::ReplaySaved(p) => {
-                    self.toast_message = Some(format!("리플레이 저장 완료: {}", short_name(&p)));
+                    self.set_toast(format!("리플레이 저장: {}", short_name(&p)));
                 }
                 EngineEvent::ScreenshotSaved(p) => {
-                    self.toast_message = Some(format!("스크린샷 저장 완료: {}", short_name(&p)));
+                    self.set_toast(format!("스크린샷 저장: {}", short_name(&p)));
                 }
                 EngineEvent::ToastMessage(m) => {
-                    self.toast_message = Some(m);
+                    self.set_toast(m);
                 }
                 EngineEvent::Error(e) => {
-                    self.toast_message = Some(format!("오류: {e}"));
+                    self.set_error_toast(format!("오류: {e}"));
                 }
                 EngineEvent::LibraryUpdated(list) => {
                     self.clips = list;
@@ -463,6 +483,13 @@ impl SmoothCapApp {
     }
 
     pub fn toggle_record(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.state, RecordingState::Preparing) {
+            return;
+        }
+        if !matches!(self.state, RecordingState::Recording { .. }) {
+            self.state = RecordingState::Preparing;
+            cx.notify();
+        }
         let controller = Arc::clone(&self.controller);
         cx.spawn(async move |weak, cx| {
             let result = cx
@@ -471,7 +498,7 @@ impl SmoothCapApp {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if let Err(e) = result {
-                    this.toast_message = Some(format!("오류: {e}"));
+                    this.set_error_toast(format!("오류: {e}"));
                 }
                 this.state = this.controller.state();
                 cx.notify();
@@ -489,7 +516,7 @@ impl SmoothCapApp {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if let Err(e) = result {
-                    this.toast_message = Some(format!("오류: {e}"));
+                    this.set_error_toast(format!("오류: {e}"));
                 }
                 this.replay_armed = this.controller.is_replay_armed();
                 cx.notify();
@@ -507,7 +534,7 @@ impl SmoothCapApp {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if let Err(e) = result {
-                    this.toast_message = Some(format!("오류: {e}"));
+                    this.set_error_toast(format!("오류: {e}"));
                 }
                 cx.notify();
             });
@@ -548,7 +575,7 @@ impl SmoothCapApp {
                 let _ = weak.update(cx, |this, cx| match picked {
                     Some(Ok(Some(selected))) => this.apply_output_directory(selected, cx),
                     Some(Err(e)) => {
-                        this.toast_message = Some(format!("폴더 선택 오류: {e}"));
+                        this.set_error_toast(format!("폴더 선택 오류: {e}"));
                         cx.notify();
                     }
                     _ => {}
@@ -581,11 +608,11 @@ impl SmoothCapApp {
             .controller
             .update_config(|c| c.output_dir = selected.clone())
         {
-            self.toast_message = Some(format!("경로 오류: {e}"));
+            self.set_error_toast(format!("경로 오류: {e}"));
         } else {
             self.config = self.controller.config();
             self.clips = self.controller.clips();
-            self.toast_message = Some("저장 폴더가 변경되었습니다".to_string());
+            self.set_toast("저장 폴더가 변경되었습니다");
         }
         cx.notify();
     }
@@ -599,7 +626,7 @@ impl SmoothCapApp {
                 .await;
             if let Err(e) = result {
                 let _ = weak.update(cx, |this, cx| {
-                    this.toast_message = Some(format!("폴더 열기 오류: {e}"));
+                    this.set_error_toast(format!("폴더 열기 오류: {e}"));
                     cx.notify();
                 });
             }
@@ -630,7 +657,7 @@ impl SmoothCapApp {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if let Err(e) = result {
-                    this.toast_message = Some(format!("오류: {e}"));
+                    this.set_error_toast(format!("오류: {e}"));
                 }
                 this.config = this.controller.config();
                 this.replay_armed = this.controller.is_replay_armed();
@@ -715,7 +742,7 @@ impl SmoothCapApp {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if let Err(e) = result {
-                    this.toast_message = Some(format!("권한 요청 오류: {e}"));
+                    this.set_error_toast(format!("권한 요청 오류: {e}"));
                 }
                 this.capabilities = this.controller.capabilities();
                 cx.notify();
@@ -733,7 +760,7 @@ impl SmoothCapApp {
                 .await;
             if let Err(e) = result {
                 let _ = weak.update(cx, |this, cx| {
-                    this.toast_message = Some(format!("열기 오류: {e}"));
+                    this.set_error_toast(format!("열기 오류: {e}"));
                     cx.notify();
                 });
             }
@@ -750,10 +777,10 @@ impl SmoothCapApp {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if let Err(e) = result {
-                    this.toast_message = Some(format!("삭제 오류: {e}"));
+                    this.set_error_toast(format!("삭제 오류: {e}"));
                 } else {
                     this.clips = this.controller.clips();
-                    this.toast_message = Some("파일을 삭제했습니다".to_string());
+                    this.set_toast("파일을 삭제했습니다");
                 }
                 cx.notify();
             });
@@ -772,7 +799,7 @@ impl SmoothCapApp {
                 .await;
             let _ = weak.update(cx, |this, cx| {
                 if let Err(e) = result {
-                    this.toast_message = Some(format!("자르기 오류: {e}"));
+                    this.set_error_toast(format!("자르기 오류: {e}"));
                 } else {
                     this.clips = this.controller.clips();
                 }

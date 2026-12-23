@@ -1,6 +1,6 @@
 use crate::assets::APP_ICON_SVG_PATH;
 use crate::state::{ActiveTab, SmoothCapApp};
-use crate::theme::SmoothCapPalette;
+use crate::theme::{APP_FONT_FAMILY, SmoothCapPalette};
 use crate::views::{library_tab, record_tab, settings_tab};
 use gpui_kit::assets::IconName;
 use gpui_kit::{
@@ -22,6 +22,7 @@ impl Render for SmoothCapApp {
             .flex()
             .flex_col()
             .size_full()
+            .font_family(APP_FONT_FAMILY)
             .bg(SmoothCapPalette::frame_gutter())
             .text_color(SmoothCapPalette::text_primary())
             .child(render_workspace_bar(self, window, cx))
@@ -43,6 +44,7 @@ fn render_workspace_bar(
     cx: &mut Context<SmoothCapApp>,
 ) -> impl IntoElement {
     let is_macos = cfg!(target_os = "macos");
+    let is_windows = cfg!(windows);
     let left_pad = if is_macos { px(82.0) } else { px(12.0) };
     let is_recording = matches!(app.state, RecordingState::Recording { .. });
     let needs_permission = !app.capabilities.permissions.screen_capture_granted;
@@ -53,7 +55,12 @@ fn render_workspace_bar(
         (ActiveTab::Settings, "ws-tab-settings", "환경설정"),
     ];
 
-    let mut workspace_nav = div().flex().items_center().h_full().gap(px(2.0));
+    let mut workspace_nav = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .h_full()
+        .gap(px(2.0));
     for (tab, id, label) in tabs {
         let active = app.active_tab == tab;
         workspace_nav = workspace_nav.child(
@@ -61,9 +68,11 @@ fn render_workspace_bar(
                 .id(id)
                 .cursor_pointer()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .h_full()
                 .px(px(12.0))
+                .whitespace_nowrap()
                 .border_b_2()
                 .border_color(if active {
                     SmoothCapPalette::spectrum_blue()
@@ -124,14 +133,26 @@ fn render_workspace_bar(
         }
     };
 
-    let mut right_group = div().flex().items_center().gap(px(10.0));
+    let mut right_group = div().flex().items_center().h_full().min_w_0().gap(px(8.0));
 
     if let Some(msg) = app.toast_message.clone() {
         right_group = right_group.child(
             div()
-                .text_size(px(11.5))
-                .text_color(SmoothCapPalette::spectrum_blue_value())
-                .child(msg),
+                .flex()
+                .items_center()
+                .h_full()
+                .max_w(px(210.0))
+                .min_w_0()
+                .overflow_hidden()
+                .window_control_area(WindowControlArea::Drag)
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(SmoothCapPalette::spectrum_blue_value())
+                        .child(msg),
+                ),
         );
     }
 
@@ -140,6 +161,8 @@ fn render_workspace_bar(
             div()
                 .id("grant-permission-btn")
                 .cursor_pointer()
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .px(px(9.0))
                 .py(px(3.0))
                 .rounded(px(3.0))
@@ -157,34 +180,47 @@ fn render_workspace_bar(
     right_group = right_group.child(if is_recording {
         div()
             .flex()
+            .flex_shrink_0()
             .items_center()
-            .gap(px(6.0))
-            .px(px(9.0))
-            .py(px(3.0))
-            .rounded(px(3.0))
-            .bg(SmoothCapPalette::tally_red_bg())
-            .border_1()
-            .border_color(SmoothCapPalette::tally_red())
+            .h_full()
+            .window_control_area(WindowControlArea::Drag)
             .child(
                 div()
-                    .flex_shrink_0()
-                    .size(px(7.0))
-                    .rounded(px(999.0))
-                    .bg(SmoothCapPalette::tally_red()),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(SmoothCapPalette::tally_red())
-                    .child(status_text),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(9.0))
+                    .py(px(3.0))
+                    .rounded(px(3.0))
+                    .bg(SmoothCapPalette::tally_red_bg())
+                    .border_1()
+                    .border_color(SmoothCapPalette::tally_red())
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .size(px(7.0))
+                            .rounded(px(999.0))
+                            .bg(SmoothCapPalette::tally_red()),
+                    )
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(SmoothCapPalette::tally_red())
+                            .child(status_text),
+                    ),
             )
             .into_any_element()
     } else {
         div()
             .flex()
             .items_center()
+            .h_full()
+            .max_w(px(260.0))
+            .min_w_0()
             .gap(px(6.0))
+            .window_control_area(WindowControlArea::Drag)
             .child(
                 svg()
                     .path(IconName::CircleCheck.path())
@@ -194,6 +230,8 @@ fn render_workspace_bar(
             )
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
                     .text_size(px(11.5))
                     .text_color(SmoothCapPalette::text_secondary())
                     .child(status_text),
@@ -203,82 +241,97 @@ fn render_workspace_bar(
 
     if !is_macos {
         let is_maximized = window.is_maximized();
+        let mut min_btn = div()
+            .id("win-minimize")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .w(px(28.0))
+            .h(px(24.0))
+            .rounded(px(3.0))
+            .hover(|s| s.bg(SmoothCapPalette::control_hover()))
+            .child(
+                svg()
+                    .path(IconName::WindowMinimize.path())
+                    .flex_shrink_0()
+                    .size(px(13.0))
+                    .text_color(SmoothCapPalette::text_secondary()),
+            );
+
+        let mut max_btn = div()
+            .id("win-maximize")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .w(px(28.0))
+            .h(px(24.0))
+            .rounded(px(3.0))
+            .hover(|s| s.bg(SmoothCapPalette::control_hover()))
+            .child(
+                svg()
+                    .path(if is_maximized {
+                        IconName::WindowRestore.path()
+                    } else {
+                        IconName::WindowMaximize.path()
+                    })
+                    .flex_shrink_0()
+                    .size(px(13.0))
+                    .text_color(SmoothCapPalette::text_secondary()),
+            );
+
+        let mut close_btn = div()
+            .id("win-close")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .w(px(28.0))
+            .h(px(24.0))
+            .rounded(px(3.0))
+            .hover(|s| s.bg(SmoothCapPalette::tally_red_solid()))
+            .child(
+                svg()
+                    .path(IconName::WindowClose.path())
+                    .flex_shrink_0()
+                    .size(px(13.0))
+                    .text_color(SmoothCapPalette::text_secondary()),
+            );
+
+        if is_windows {
+            // Native Win32 caption hit-test areas enable maximize/restore toggle and
+            // Windows 11 Snap Layouts without intercepting WM_NCLBUTTONUP.
+            min_btn = min_btn.window_control_area(WindowControlArea::Min);
+            max_btn = max_btn.window_control_area(WindowControlArea::Max);
+            close_btn = close_btn.window_control_area(WindowControlArea::Close);
+        } else {
+            min_btn = min_btn.on_click(|_, window, _| window.minimize_window());
+            max_btn = max_btn.on_click(|_, window, _| window.zoom_window());
+            close_btn = close_btn.on_click(|_, _, cx| cx.quit());
+        }
+
         right_group = right_group.child(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .pl(px(4.0))
                 .gap(px(2.0))
-                .child(
-                    div()
-                        .id("win-minimize")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(28.0))
-                        .h(px(24.0))
-                        .rounded(px(3.0))
-                        .hover(|s| s.bg(SmoothCapPalette::control_hover()))
-                        .on_click(|_, window, _| window.minimize_window())
-                        .child(
-                            svg()
-                                .path(IconName::WindowMinimize.path())
-                                .flex_shrink_0()
-                                .size(px(13.0))
-                                .text_color(SmoothCapPalette::text_secondary()),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("win-maximize")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(28.0))
-                        .h(px(24.0))
-                        .rounded(px(3.0))
-                        .hover(|s| s.bg(SmoothCapPalette::control_hover()))
-                        .on_click(|_, window, _| window.zoom_window())
-                        .child(
-                            svg()
-                                .path(if is_maximized {
-                                    IconName::WindowRestore.path()
-                                } else {
-                                    IconName::WindowMaximize.path()
-                                })
-                                .flex_shrink_0()
-                                .size(px(13.0))
-                                .text_color(SmoothCapPalette::text_secondary()),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("win-close")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(28.0))
-                        .h(px(24.0))
-                        .rounded(px(3.0))
-                        .hover(|s| s.bg(SmoothCapPalette::tally_red_solid()))
-                        .on_click(|_, _, cx| cx.quit())
-                        .child(
-                            svg()
-                                .path(IconName::WindowClose.path())
-                                .flex_shrink_0()
-                                .size(px(13.0))
-                                .text_color(SmoothCapPalette::text_secondary()),
-                        ),
-                ),
+                .child(min_btn)
+                .child(max_btn)
+                .child(close_btn),
         );
     }
 
     div()
         .id("smoothcap-workspace-bar")
         .flex()
+        .flex_shrink_0()
         .items_center()
         .h(px(38.0))
         .w_full()
+        .overflow_hidden()
         .pl(left_pad)
         .pr(px(14.0))
         .bg(SmoothCapPalette::chrome_bg())
@@ -287,12 +340,14 @@ fn render_workspace_bar(
         .child(
             div()
                 .flex()
+                .flex_shrink_0()
                 .items_center()
                 .h_full()
                 .gap(px(10.0))
                 .child(
                     div()
                         .flex()
+                        .flex_shrink_0()
                         .items_center()
                         .h_full()
                         .gap(px(7.0))
@@ -300,6 +355,7 @@ fn render_workspace_bar(
                         .child(img(APP_ICON_SVG_PATH).flex_shrink_0().size(px(18.0)))
                         .child(
                             div()
+                                .whitespace_nowrap()
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(SmoothCapPalette::text_primary())
@@ -308,15 +364,24 @@ fn render_workspace_bar(
                 )
                 .child(
                     div()
-                        .w(px(1.0))
-                        .h(px(14.0))
-                        .bg(SmoothCapPalette::border_subtle()),
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .h_full()
+                        .window_control_area(WindowControlArea::Drag)
+                        .child(
+                            div()
+                                .w(px(1.0))
+                                .h(px(14.0))
+                                .bg(SmoothCapPalette::border_subtle()),
+                        ),
                 )
                 .child(workspace_nav),
         )
         .child(
             div()
                 .flex_1()
+                .min_w(px(40.0))
                 .h_full()
                 .window_control_area(WindowControlArea::Drag),
         )
@@ -342,22 +407,26 @@ fn render_status_bar(app: &SmoothCapApp) -> impl IntoElement {
 
     div()
         .flex()
+        .flex_shrink_0()
         .items_center()
         .justify_between()
         .h(px(24.0))
         .w_full()
+        .overflow_hidden()
         .px(px(12.0))
         .bg(SmoothCapPalette::chrome_bg())
         .border_t_1()
         .border_color(SmoothCapPalette::border_seam())
         .child(
             div()
+                .whitespace_nowrap()
                 .text_size(px(11.0))
                 .text_color(SmoothCapPalette::text_muted())
                 .child(disk_text),
         )
         .child(
             div()
+                .whitespace_nowrap()
                 .text_size(px(11.0))
                 .text_color(SmoothCapPalette::text_muted())
                 .child(app.capabilities.gpu_name.clone()),

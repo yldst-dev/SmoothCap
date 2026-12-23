@@ -138,30 +138,34 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
       - uses: Swatinem/rust-cache@v2
-      - name: Build release binary and game hook DLL
+      - name: Build single-file release binary (with embedded icon and hook DLL)
+        shell: pwsh
         run: |
-          cargo build --release --bin smoothcap
+          $ErrorActionPreference = "Stop"
           cargo build --release -p smoothcap-hook-win
-      - name: Package Windows ZIP
+          if (-not (Test-Path "target/release/smoothcap_hook_win.dll")) { throw "Missing smoothcap_hook_win.dll" }
+          $env:SMOOTHCAP_EMBED_HOOK_DLL = (Resolve-Path "target/release/smoothcap_hook_win.dll").Path
+          cargo build --release --bin smoothcap
+      - name: Package single-file Windows EXE and ZIP
         shell: pwsh
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           $ErrorActionPreference = "Stop"
           if (-not (Test-Path "target/release/smoothcap.exe")) { throw "Missing smoothcap.exe" }
-          if (-not (Test-Path "target/release/smoothcap_hook_win.dll")) { throw "Missing smoothcap_hook_win.dll" }
 
-          $stage = "packaging/SmoothCap-$($env:TAG)-windows-x64"
+          $ver = (Get-Item "target/release/smoothcap.exe").VersionInfo
+          if ($ver.ProductName -ne "SmoothCap") {
+            throw "Embedded VERSIONINFO missing or unexpected ProductName: '$($ver.ProductName)'"
+          }
+
+          $stage = "packaging/win-single"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           New-Item -ItemType Directory -Force -Path "artifacts" | Out-Null
 
           Copy-Item "target/release/smoothcap.exe" "$stage/SmoothCap.exe"
-          Copy-Item "target/release/smoothcap_hook_win.dll" "$stage/smoothcap_hook_win.dll"
-          Copy-Item "crates/smoothcap-app/assets/app-icon.ico" "$stage/app-icon.ico"
-          Copy-Item "LICENSE" "$stage/LICENSE"
-          Copy-Item "README.md" "$stage/README.md"
-
-          Compress-Archive -Path "$stage/*" -DestinationPath "artifacts/SmoothCap-$($env:TAG)-windows-x64.zip" -Force
+          Copy-Item "target/release/smoothcap.exe" "artifacts/SmoothCap-$($env:TAG)-windows-x64.exe"
+          Compress-Archive -Path "$stage/SmoothCap.exe" -DestinationPath "artifacts/SmoothCap-$($env:TAG)-windows-x64.zip" -Force
           Get-ChildItem artifacts/
       - uses: actions/upload-artifact@v4
         with:
@@ -188,42 +192,28 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
       - uses: Swatinem/rust-cache@v2
-      - name: Build release binary and Vulkan implicit layer
+      - name: Build single-file release binary (with embedded Vulkan layer)
         run: |
-          cargo build --release --bin smoothcap
+          set -euo pipefail
           cargo build --release -p smoothcap-vk-layer
-      - name: Package Linux TAR.GZ
+          test -f target/release/libsmoothcap_vk_layer.so
+          SMOOTHCAP_EMBED_VK_LAYER_SO="$(realpath target/release/libsmoothcap_vk_layer.so)" \
+            cargo build --release --bin smoothcap
+      - name: Package single-file Linux TAR.GZ
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           test -x target/release/smoothcap
-          test -f target/release/libsmoothcap_vk_layer.so
           file target/release/smoothcap
           ldd target/release/smoothcap
 
-          STAGE="packaging/SmoothCap-${TAG}-linux-x64"
+          STAGE="packaging/linux-single"
           mkdir -p "${STAGE}" artifacts
-          cp target/release/smoothcap "${STAGE}/smoothcap"
-          chmod +x "${STAGE}/smoothcap"
-          cp target/release/libsmoothcap_vk_layer.so "${STAGE}/libsmoothcap_vk_layer.so"
-          cp crates/smoothcap-vk-layer/manifest/VK_LAYER_SMOOTHCAP_capture.json "${STAGE}/VK_LAYER_SMOOTHCAP_capture.json"
-          cp crates/smoothcap-app/assets/app-icon.png "${STAGE}/app-icon.png"
-          cp LICENSE "${STAGE}/LICENSE"
-          cp README.md "${STAGE}/README.md"
+          cp target/release/smoothcap "${STAGE}/SmoothCap"
+          chmod +x "${STAGE}/SmoothCap"
 
-          cat > "${STAGE}/smoothcap.desktop" <<'DESKTOP'
-          [Desktop Entry]
-          Type=Application
-          Name=SmoothCap
-          Comment=High-FPS Zero-Copy Game Screen Recorder
-          Exec=smoothcap
-          Icon=app-icon
-          Categories=AudioVideo;Recorder;Utility;
-          Terminal=false
-          DESKTOP
-
-          tar -C packaging -czf "artifacts/SmoothCap-${TAG}-linux-x64.tar.gz" "SmoothCap-${TAG}-linux-x64"
+          tar -C "${STAGE}" -czf "artifacts/SmoothCap-${TAG}-linux-x64.tar.gz" "SmoothCap"
           ls -lh artifacts/
       - uses: actions/upload-artifact@v4
         with:
@@ -263,9 +253,9 @@ jobs:
 
           ### Release Artifacts
 
-          - **macOS (Apple Silicon arm64)**: \`SmoothCap-${TAG}-macos-arm64.dmg\` and \`SmoothCap-${TAG}-macos-arm64.zip\` (ad-hoc signed \`SmoothCap.app\` bundle with ScreenCaptureKit, Metal, VideoToolbox, and AudioToolbox support)
-          - **Windows (x64)**: \`SmoothCap-${TAG}-windows-x64.zip\` (\`SmoothCap.exe\`, \`smoothcap_hook_win.dll\`, and \`app-icon.ico\`)
-          - **Linux (x64)**: \`SmoothCap-${TAG}-linux-x64.tar.gz\` (\`smoothcap\`, \`libsmoothcap_vk_layer.so\`, \`VK_LAYER_SMOOTHCAP_capture.json\`, and desktop entry)
+          - **macOS (Apple Silicon arm64)**: \`SmoothCap-${TAG}-macos-arm64.dmg\` and \`SmoothCap-${TAG}-macos-arm64.zip\` (self-contained \`SmoothCap.app\` bundle)
+          - **Windows (x64)**: \`SmoothCap-${TAG}-windows-x64.exe\` (standalone executable) and \`SmoothCap-${TAG}-windows-x64.zip\` (single \`SmoothCap.exe\` with embedded icon and optional hook module)
+          - **Linux (x64)**: \`SmoothCap-${TAG}-linux-x64.tar.gz\` (single self-contained \`SmoothCap\` executable with embedded icon and optional Vulkan layer)
           - **Checksums**: \`SHA256SUMS.txt\`
 
           ### macOS First Launch

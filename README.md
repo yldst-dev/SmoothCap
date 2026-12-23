@@ -85,9 +85,9 @@ Pre-built release binaries are published automatically via GitHub Actions on the
 
 | Platform | Package | Contents |
 | --- | --- | --- |
-| **macOS (Apple Silicon)** | `SmoothCap-vX.Y.Z-macos-arm64.dmg` / `.zip` | `SmoothCap.app` bundle (Metal + ScreenCaptureKit + VideoToolbox) |
-| **Windows (x64)** | `SmoothCap-vX.Y.Z-windows-x64.zip` | `SmoothCap.exe`, `smoothcap_hook_win.dll`, `app-icon.ico` |
-| **Linux (x64)** | `SmoothCap-vX.Y.Z-linux-x64.tar.gz` | `smoothcap`, `libsmoothcap_vk_layer.so`, `VK_LAYER_SMOOTHCAP_capture.json`, desktop entry |
+| **macOS (Apple Silicon)** | `SmoothCap-vX.Y.Z-macos-arm64.dmg` / `.zip` | Single `SmoothCap.app` bundle (Metal + ScreenCaptureKit + VideoToolbox) |
+| **Windows (x64)** | `SmoothCap-vX.Y.Z-windows-x64.exe` / `.zip` | Single self-contained `SmoothCap.exe` (embedded app icon, WGC + NVENC/AMF/QSV + optional hook module) |
+| **Linux (x64)** | `SmoothCap-vX.Y.Z-linux-x64.tar.gz` | Single self-contained `SmoothCap` executable (embedded app icon and optional Vulkan layer) |
 
 ### macOS First Launch Note
 

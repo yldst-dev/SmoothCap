@@ -100,7 +100,8 @@ pub fn soft_clip(sample: f32) -> f32 {
 }
 
 pub struct AudioMonitorEngine {
-    running: Arc<AtomicBool>,
+    system_running: Arc<AtomicBool>,
+    mic_running: Arc<AtomicBool>,
     system_active: Arc<AtomicBool>,
     mic_active: Arc<AtomicBool>,
     system_peak: Arc<AtomicU32>,
@@ -119,7 +120,8 @@ pub struct AudioMonitorEngine {
 impl AudioMonitorEngine {
     pub fn new(initial: &AudioConfig) -> Self {
         Self {
-            running: Arc::new(AtomicBool::new(false)),
+            system_running: Arc::new(AtomicBool::new(false)),
+            mic_running: Arc::new(AtomicBool::new(false)),
             system_active: Arc::new(AtomicBool::new(false)),
             mic_active: Arc::new(AtomicBool::new(false)),
             system_peak: Arc::new(AtomicU32::new(0)),
@@ -182,6 +184,14 @@ impl AudioMonitorEngine {
         f32::from_bits(self.mic_peak.load(Ordering::Relaxed))
     }
 
+    pub fn system_peak_handle(&self) -> Arc<AtomicU32> {
+        Arc::clone(&self.system_peak)
+    }
+
+    pub fn mic_peak_handle(&self) -> Arc<AtomicU32> {
+        Arc::clone(&self.mic_peak)
+    }
+
     pub fn attach_capture_sink(&self, rings: Arc<AudioCaptureRings>) {
         *self.capture_sink.lock() = Some(rings);
         self.sink_attached.store(true, Ordering::Release);
@@ -193,28 +203,48 @@ impl AudioMonitorEngine {
     }
 
     pub fn ensure_capture_ready(&mut self) {
-        if !self.system_active.load(Ordering::Relaxed) || !self.mic_active.load(Ordering::Relaxed) {
+        if !self.system_active.load(Ordering::Relaxed)
+            && self
+                .system_worker
+                .as_ref()
+                .is_none_or(JoinHandle::is_finished)
+        {
+            if let Some(h) = self.system_worker.take() {
+                let _ = h.join();
+            }
+            self.system_running.store(false, Ordering::SeqCst);
+            self.spawn_system_worker(PermissionPolicy::AutoRequest);
+        }
+
+        if !self.mic_active.load(Ordering::Relaxed)
+            && self.mic_worker.as_ref().is_none_or(JoinHandle::is_finished)
+        {
+            if let Some(h) = self.mic_worker.take() {
+                let _ = h.join();
+            }
+            self.mic_running.store(false, Ordering::SeqCst);
             let mic_id = self.last_mic_device_id.clone();
-            self.stop_monitoring();
-            self.start_monitoring_with_policy(mic_id, PermissionPolicy::AutoRequest);
+            self.spawn_mic_worker(mic_id, PermissionPolicy::AutoRequest);
         }
     }
 
     pub fn start_monitoring(&mut self, mic_device_id: Option<String>) {
-        self.start_monitoring_with_policy(mic_device_id, PermissionPolicy::CheckOnly);
+        self.last_mic_device_id = mic_device_id.clone();
+        self.spawn_system_worker(PermissionPolicy::CheckOnly);
+        self.spawn_mic_worker(mic_device_id, PermissionPolicy::CheckOnly);
     }
 
-    fn start_monitoring_with_policy(
-        &mut self,
-        mic_device_id: Option<String>,
-        policy: PermissionPolicy,
-    ) {
-        if self.running.swap(true, Ordering::SeqCst) {
+    pub fn restart_mic_monitoring(&mut self, mic_device_id: Option<String>) {
+        self.stop_mic_monitoring();
+        self.last_mic_device_id = mic_device_id.clone();
+        self.spawn_mic_worker(mic_device_id, PermissionPolicy::CheckOnly);
+    }
+
+    fn spawn_system_worker(&mut self, policy: PermissionPolicy) {
+        if self.system_running.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.last_mic_device_id = mic_device_id.clone();
-
-        let sys_running = Arc::clone(&self.running);
+        let sys_running = Arc::clone(&self.system_running);
         let sys_active = Arc::clone(&self.system_active);
         let sys_peak = Arc::clone(&self.system_peak);
         let sys_vol = Arc::clone(&self.system_volume);
@@ -236,8 +266,13 @@ impl AudioMonitorEngine {
                 sys_sink,
             );
         }));
+    }
 
-        let mic_running = Arc::clone(&self.running);
+    fn spawn_mic_worker(&mut self, mic_device_id: Option<String>, policy: PermissionPolicy) {
+        if self.mic_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let mic_running = Arc::clone(&self.mic_running);
         let mic_active = Arc::clone(&self.mic_active);
         let mic_peak = Arc::clone(&self.mic_peak);
         let mic_vol = Arc::clone(&self.mic_volume);
@@ -261,8 +296,18 @@ impl AudioMonitorEngine {
         }));
     }
 
+    fn stop_mic_monitoring(&mut self) {
+        self.mic_running.store(false, Ordering::SeqCst);
+        if let Some(h) = self.mic_worker.take() {
+            let _ = h.join();
+        }
+        self.mic_active.store(false, Ordering::Relaxed);
+        self.mic_peak.store(0.0f32.to_bits(), Ordering::Relaxed);
+    }
+
     pub fn stop_monitoring(&mut self) {
-        self.running.store(false, Ordering::SeqCst);
+        self.system_running.store(false, Ordering::SeqCst);
+        self.mic_running.store(false, Ordering::SeqCst);
         if let Some(h) = self.system_worker.take() {
             let _ = h.join();
         }

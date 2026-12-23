@@ -16,7 +16,7 @@ use smoothcap_mux::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -70,6 +70,8 @@ pub struct RecorderController {
     detected_game: Arc<RwLock<Option<DetectedGame>>>,
     clips: Arc<RwLock<Vec<ClipMetadata>>>,
     audio: Arc<Mutex<AudioMonitorEngine>>,
+    system_peak: Arc<AtomicU32>,
+    mic_peak: Arc<AtomicU32>,
     worker: Mutex<Option<PipelineWorker>>,
     replay_armed: Arc<AtomicBool>,
     monitor_running: Arc<AtomicBool>,
@@ -111,6 +113,8 @@ impl RecorderController {
         };
 
         let mut audio_engine = AudioMonitorEngine::new(&config.audio);
+        let system_peak = audio_engine.system_peak_handle();
+        let mic_peak = audio_engine.mic_peak_handle();
         audio_engine.start_monitoring(config.audio.mic_device_id.clone());
 
         let (event_tx, event_rx) = unbounded();
@@ -123,6 +127,8 @@ impl RecorderController {
             detected_game: Arc::new(RwLock::new(initial_game)),
             clips: Arc::new(RwLock::new(initial_clips)),
             audio: Arc::new(Mutex::new(audio_engine)),
+            system_peak,
+            mic_peak,
             worker: Mutex::new(None),
             replay_armed: Arc::new(AtomicBool::new(false)),
             monitor_running: Arc::new(AtomicBool::new(true)),
@@ -149,9 +155,8 @@ impl RecorderController {
 
     pub fn telemetry(&self) -> TelemetrySnapshot {
         let mut snap = self.telemetry.read().clone();
-        let audio = self.audio.lock();
-        snap.system_audio_peak = audio.system_peak();
-        snap.mic_audio_peak = audio.mic_peak();
+        snap.system_audio_peak = f32::from_bits(self.system_peak.load(Ordering::Relaxed));
+        snap.mic_audio_peak = f32::from_bits(self.mic_peak.load(Ordering::Relaxed));
         snap
     }
 
@@ -240,8 +245,7 @@ impl RecorderController {
             let mut audio = self.audio.lock();
             audio.apply_config(&next.audio);
             if prev.audio.mic_device_id != next.audio.mic_device_id {
-                audio.stop_monitoring();
-                audio.start_monitoring(next.audio.mic_device_id.clone());
+                audio.restart_mic_monitoring(next.audio.mic_device_id.clone());
             }
         }
 
@@ -295,16 +299,19 @@ impl RecorderController {
     }
 
     pub fn toggle_recording(&self) -> Result<(), DomainError> {
-        let is_recording = matches!(*self.state.read(), RecordingState::Recording { .. });
-        if is_recording {
-            self.stop_recording()
-        } else {
-            self.start_recording()
+        let current = self.state.read().clone();
+        match current {
+            RecordingState::Recording { .. } => self.stop_recording(),
+            RecordingState::Preparing => Ok(()),
+            _ => self.start_recording(),
         }
     }
 
     pub fn start_recording(&self) -> Result<(), DomainError> {
-        if matches!(*self.state.read(), RecordingState::Recording { .. }) {
+        if matches!(
+            *self.state.read(),
+            RecordingState::Recording { .. } | RecordingState::Preparing
+        ) {
             return Ok(());
         }
 
@@ -323,7 +330,13 @@ impl RecorderController {
             *existing.active_mux_path.lock() = Some(out_path);
             existing.recording_active.store(true, Ordering::SeqCst);
         } else {
-            let worker = self.spawn_pipeline_worker(Some(out_path))?;
+            let worker = match self.spawn_pipeline_worker(Some(out_path)) {
+                Ok(worker) => worker,
+                Err(err) => {
+                    *self.state.write() = RecordingState::Ready;
+                    return Err(err);
+                }
+            };
             *worker_guard = Some(worker);
         }
 
@@ -367,22 +380,32 @@ impl RecorderController {
     }
 
     pub fn set_replay_armed(&self, armed: bool) -> Result<(), DomainError> {
-        self.replay_armed.store(armed, Ordering::SeqCst);
-        let _ = self.update_config(|c| c.replay.enabled = armed);
         let mut worker_guard = self.worker.lock();
         if armed {
             if worker_guard.is_none() {
-                let worker = self.spawn_pipeline_worker(None)?;
+                let worker = match self.spawn_pipeline_worker(None) {
+                    Ok(worker) => worker,
+                    Err(err) => {
+                        self.replay_armed.store(false, Ordering::SeqCst);
+                        return Err(err);
+                    }
+                };
                 *worker_guard = Some(worker);
             }
+            self.replay_armed.store(true, Ordering::SeqCst);
+            drop(worker_guard);
+            let _ = self.update_config(|c| c.replay.enabled = true);
             let _ = self.event_tx.send(EngineEvent::ToastMessage(
                 "리플레이 메모리 버퍼 켜짐".to_string(),
             ));
         } else {
+            self.replay_armed.store(false, Ordering::SeqCst);
             let is_recording = matches!(*self.state.read(), RecordingState::Recording { .. });
             if !is_recording && let Some(mut worker) = worker_guard.take() {
                 worker.stop();
             }
+            drop(worker_guard);
+            let _ = self.update_config(|c| c.replay.enabled = false);
             let mut t = self.telemetry.write();
             t.replay_buffer_bytes = 0;
             t.replay_buffered_secs = 0.0;
@@ -909,8 +932,11 @@ impl RecorderController {
                                     t.replay_buffered_secs = replay.buffered_secs();
                                 }
                             }
-                            Err(_) => {
+                            Err(e) => {
                                 dropped_count += 1;
+                                if dropped_count == 1 || dropped_count.is_multiple_of(120) {
+                                    let _ = event_tx.send(EngineEvent::Error(e.to_string()));
+                                }
                             }
                         }
                     }
@@ -1083,4 +1109,143 @@ fn now_epoch_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smoothcap_domain::{
+        CaptureBackendKind, CaptureSession, CaptureSourceInfo, EncoderBackendKind,
+        PermissionStatus, VideoEncoderSession,
+    };
+
+    struct FailingPlatformAdapter {
+        output_dir: PathBuf,
+    }
+
+    impl PlatformAdapter for FailingPlatformAdapter {
+        fn probe_capabilities(&self) -> HardwareCapabilities {
+            HardwareCapabilities {
+                os_name: "TestOS".to_string(),
+                gpu_name: "TestGPU".to_string(),
+                available_encoders: vec![EncoderProfile {
+                    id: "test-h264".to_string(),
+                    display_name: "Test H.264".to_string(),
+                    backend: EncoderBackendKind::SoftwareFallback,
+                    codec: VideoCodec::H264,
+                    hardware_accelerated: false,
+                    supports_split_frame: false,
+                    max_width: 1920,
+                    max_height: 1080,
+                    max_fps: 60,
+                }],
+                available_capture_modes: vec![CaptureBackendKind::Auto],
+                available_sources: vec![CaptureSourceInfo {
+                    id: "display-0".to_string(),
+                    title: "Display".to_string(),
+                    is_display: true,
+                    width: 1920,
+                    height: 1080,
+                    refresh_hz: 60,
+                }],
+                mic_devices: Vec::new(),
+                max_display_hz: 60,
+                native_width: 1920,
+                native_height: 1080,
+                permissions: PermissionStatus::default(),
+            }
+        }
+
+        fn detect_active_game(&self) -> Option<DetectedGame> {
+            None
+        }
+
+        fn check_permissions(&self) -> PermissionStatus {
+            PermissionStatus::default()
+        }
+
+        fn request_permissions(&self) -> Result<PermissionStatus, DomainError> {
+            Ok(PermissionStatus::default())
+        }
+
+        fn start_capture(
+            &self,
+            _params: CaptureStartParams,
+        ) -> Result<Box<dyn CaptureSession>, DomainError> {
+            Err(DomainError::Engine("capture start failed".to_string()))
+        }
+
+        fn create_encoder(
+            &self,
+            _params: EncoderStartParams,
+        ) -> Result<Box<dyn VideoEncoderSession>, DomainError> {
+            Err(DomainError::UnsupportedHardware("no encoder".to_string()))
+        }
+
+        fn create_audio_encoder(
+            &self,
+            _params: AudioEncoderStartParams,
+        ) -> Result<Box<dyn AudioEncoderSession>, DomainError> {
+            Err(DomainError::UnsupportedHardware(
+                "no audio encoder".to_string(),
+            ))
+        }
+
+        fn default_output_dir(&self) -> PathBuf {
+            self.output_dir.clone()
+        }
+
+        fn disk_free_bytes(&self, _path: &Path) -> u64 {
+            10 * 1024 * 1024 * 1024
+        }
+
+        fn open_in_file_manager(&self, _path: &Path) -> Result<(), DomainError> {
+            Ok(())
+        }
+
+        fn process_memory_mb(&self) -> f32 {
+            16.0
+        }
+
+        fn gpu_encode_utilization_percent(&self) -> f32 {
+            0.0
+        }
+    }
+
+    #[test]
+    fn start_recording_failure_resets_state_and_telemetry_is_audio_lock_free() {
+        let dir = std::env::temp_dir().join(format!("smoothcap-ctrl-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let platform = Arc::new(FailingPlatformAdapter {
+            output_dir: dir.clone(),
+        });
+        let controller = RecorderController::new(platform);
+
+        // Hold the audio mutex and prove telemetry() does not deadlock or block on it.
+        {
+            let _audio_guard = controller.audio.lock();
+            controller
+                .system_peak
+                .store(0.42f32.to_bits(), Ordering::Relaxed);
+            controller
+                .mic_peak
+                .store(0.15f32.to_bits(), Ordering::Relaxed);
+            let snap = controller.telemetry();
+            assert!((snap.system_audio_peak - 0.42).abs() < 1e-4);
+            assert!((snap.mic_audio_peak - 0.15).abs() < 1e-4);
+        }
+
+        // Start recording fails -> state must return to Ready (not stay stuck in Preparing).
+        let err = controller.start_recording();
+        assert!(err.is_err());
+        assert_eq!(controller.state(), RecordingState::Ready);
+
+        // Arming replay fails -> replay_armed must roll back to false.
+        let replay_err = controller.set_replay_armed(true);
+        assert!(replay_err.is_err());
+        assert!(!controller.is_replay_armed());
+
+        controller.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
