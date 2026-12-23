@@ -763,7 +763,7 @@ impl WindowsHardwareEncoderSession {
             let mut device: Option<ID3D11Device> = None;
             let mut context: Option<ID3D11DeviceContext> = None;
             let _ = D3D11CreateDevice(
-                adapter.as_ref().map(|a| a.cast().ok()).flatten().as_ref(),
+                adapter.as_ref().and_then(|a| a.cast().ok()).as_ref(),
                 D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,

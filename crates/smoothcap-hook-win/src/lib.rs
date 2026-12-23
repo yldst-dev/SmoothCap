@@ -207,15 +207,13 @@ mod win_hook_runtime {
         };
         for _ in 0..HOOK_RING_SLOTS {
             let mut tex: Option<ID3D11Texture2D> = None;
-            if unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.is_ok() {
-                if let Some(t) = tex {
-                    if let Ok(res) = t.cast::<IDXGIResource>() {
-                        if let Ok(handle) = unsafe { res.GetSharedHandle() } {
-                            state.shared_handles.push(handle.0 as u64);
-                            state.shared_textures.push(t);
-                        }
-                    }
-                }
+            if unsafe { device.CreateTexture2D(&desc, None, Some(&mut tex)) }.is_ok()
+                && let Some(t) = tex
+                && let Ok(res) = t.cast::<IDXGIResource>()
+                && let Ok(handle) = unsafe { res.GetSharedHandle() }
+            {
+                state.shared_handles.push(handle.0 as u64);
+                state.shared_textures.push(t);
             }
         }
     }
@@ -226,54 +224,45 @@ mod win_hook_runtime {
         sync_interval: u32,
         flags: DXGI_PRESENT,
     ) -> HRESULT {
-        if let Ok(mut guard) = STATE.lock() {
-            if let Some(state) = guard.as_mut() {
-                if let Some(swap_chain) =
-                    unsafe { IDXGISwapChain::from_raw_borrowed(&swap_chain_raw) }
-                {
-                    if let Ok(back_buffer) = unsafe { swap_chain.GetBuffer::<ID3D11Texture2D>(0) } {
-                        let mut bb_desc = D3D11_TEXTURE2D_DESC::default();
-                        unsafe { back_buffer.GetDesc(&mut bb_desc) };
-                        if let Ok(device) = unsafe { swap_chain.GetDevice::<ID3D11Device>() } {
-                            ensure_shared_slot_textures(
-                                state,
-                                &device,
-                                bb_desc.Width,
-                                bb_desc.Height,
-                            );
-                            if let Ok(ctx) = unsafe { device.GetImmediateContext() } {
-                                if !state.shared_textures.is_empty() && !state.ring_ptr.is_null() {
-                                    let seq = next_hook_sequence();
-                                    let slot = (seq as usize) % state.shared_textures.len();
-                                    unsafe {
-                                        ctx.CopyResource(
-                                            &state.shared_textures[slot],
-                                            &back_buffer,
-                                        );
-                                        let desc = HookFrameDescriptor {
-                                            magic: HOOK_IPC_MAGIC,
-                                            version: HOOK_IPC_VERSION,
-                                            pid: GetCurrentProcessId(),
-                                            graphics_api: HookGraphicsApi::Direct3D11 as u32,
-                                            width: bb_desc.Width,
-                                            height: bb_desc.Height,
-                                            format: bb_desc.Format.0 as u32,
-                                            stride: bb_desc.Width * 4,
-                                            drm_modifier: 0,
-                                            pts_ns: monotonic_ns(state.qpc_freq),
-                                            frame_seq: seq,
-                                            shared_handle: state.shared_handles[slot],
-                                        };
-                                        let _ = (*state.ring_ptr).publish_frame(desc);
-                                    }
-                                }
-                            }
+        if let Ok(mut guard) = STATE.lock()
+            && let Some(state) = guard.as_mut()
+        {
+            if let Some(swap_chain) = unsafe { IDXGISwapChain::from_raw_borrowed(&swap_chain_raw) }
+                && let Ok(back_buffer) = unsafe { swap_chain.GetBuffer::<ID3D11Texture2D>(0) }
+            {
+                let mut bb_desc = D3D11_TEXTURE2D_DESC::default();
+                unsafe { back_buffer.GetDesc(&mut bb_desc) };
+                if let Ok(device) = unsafe { swap_chain.GetDevice::<ID3D11Device>() } {
+                    ensure_shared_slot_textures(state, &device, bb_desc.Width, bb_desc.Height);
+                    if let Ok(ctx) = unsafe { device.GetImmediateContext() }
+                        && !state.shared_textures.is_empty()
+                        && !state.ring_ptr.is_null()
+                    {
+                        let seq = next_hook_sequence();
+                        let slot = (seq as usize) % state.shared_textures.len();
+                        unsafe {
+                            ctx.CopyResource(&state.shared_textures[slot], &back_buffer);
+                            let desc = HookFrameDescriptor {
+                                magic: HOOK_IPC_MAGIC,
+                                version: HOOK_IPC_VERSION,
+                                pid: GetCurrentProcessId(),
+                                graphics_api: HookGraphicsApi::Direct3D11 as u32,
+                                width: bb_desc.Width,
+                                height: bb_desc.Height,
+                                format: bb_desc.Format.0 as u32,
+                                stride: bb_desc.Width * 4,
+                                drm_modifier: 0,
+                                pts_ns: monotonic_ns(state.qpc_freq),
+                                frame_seq: seq,
+                                shared_handle: state.shared_handles[slot],
+                            };
+                            let _ = (*state.ring_ptr).publish_frame(desc);
                         }
                     }
                 }
-                if let Some(orig) = state.original_present {
-                    return unsafe { orig(swap_chain_raw, sync_interval, flags) };
-                }
+            }
+            if let Some(orig) = state.original_present {
+                return unsafe { orig(swap_chain_raw, sync_interval, flags) };
             }
         }
         HRESULT(0)
@@ -325,32 +314,32 @@ mod win_hook_runtime {
                 unsafe {
                     let _ = QueryPerformanceFrequency(&mut freq);
                 }
-                if let Some((mapping_handle, ring_ptr)) = ensure_shared_ring(pid) {
-                    if let Ok(mut guard) = STATE.lock() {
-                        *guard = Some(ActiveHookState {
-                            original_present: None,
-                            shared_textures: Vec::new(),
-                            shared_handles: Vec::new(),
-                            ring_ptr,
-                            mapping_handle,
-                            qpc_freq: freq,
-                        });
-                    }
+                if let Some((mapping_handle, ring_ptr)) = ensure_shared_ring(pid)
+                    && let Ok(mut guard) = STATE.lock()
+                {
+                    *guard = Some(ActiveHookState {
+                        original_present: None,
+                        shared_textures: Vec::new(),
+                        shared_handles: Vec::new(),
+                        ring_ptr,
+                        mapping_handle,
+                        qpc_freq: freq,
+                    });
                 }
             }
             DLL_PROCESS_DETACH => {
-                if let Ok(mut guard) = STATE.lock() {
-                    if let Some(state) = guard.take() {
-                        unsafe {
-                            if !state.ring_ptr.is_null() {
-                                let _ = UnmapViewOfFile(
-                                    windows::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
-                                        Value: state.ring_ptr as *mut c_void,
-                                    },
-                                );
-                            }
-                            let _ = CloseHandle(state.mapping_handle);
+                if let Ok(mut guard) = STATE.lock()
+                    && let Some(state) = guard.take()
+                {
+                    unsafe {
+                        if !state.ring_ptr.is_null() {
+                            let _ = UnmapViewOfFile(
+                                windows::Win32::System::Memory::MEMORY_MAPPED_VIEW_ADDRESS {
+                                    Value: state.ring_ptr as *mut c_void,
+                                },
+                            );
                         }
+                        let _ = CloseHandle(state.mapping_handle);
                     }
                 }
             }
