@@ -263,6 +263,7 @@ impl RecorderController {
             || prev.rate_control != next.rate_control
             || prev.pacing_mode != next.pacing_mode
             || prev.capture_mode != next.capture_mode
+            || prev.hdr_passthrough != next.hdr_passthrough
             || prev.allow_low_level_hook != next.allow_low_level_hook
             || prev.capture_cursor != next.capture_cursor
             || prev.audio.track_mode != next.audio.track_mode
@@ -287,16 +288,13 @@ impl RecorderController {
     }
 
     pub fn handle_hotkey(&self, cmd: HotkeyCommand) {
-        match cmd {
-            HotkeyCommand::ToggleRecord => {
-                let _ = self.toggle_recording();
-            }
-            HotkeyCommand::SaveReplay => {
-                let _ = self.save_instant_replay();
-            }
-            HotkeyCommand::TakeScreenshot => {
-                let _ = self.take_screenshot();
-            }
+        let res = match cmd {
+            HotkeyCommand::ToggleRecord => self.toggle_recording(),
+            HotkeyCommand::SaveReplay => self.save_instant_replay(),
+            HotkeyCommand::TakeScreenshot => self.take_screenshot(),
+        };
+        if let Err(err) = res {
+            let _ = self.event_tx.send(EngineEvent::Error(err.to_string()));
         }
     }
 

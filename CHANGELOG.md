@@ -2,6 +2,15 @@
 
 All notable changes to SmoothCap are documented in this file.
 
+## [1.0.4] - 2026-12-25
+
+### Fixed
+- Fixed Windows exclusive-fullscreen recording freeze on OpenGL and legacy DirectX games (such as `osu!`) by preferring DXGI Desktop Duplication in `Auto` SDR mode with automatic WGC fallback for HDR and cross-adapter monitors.
+- Eliminated D3D11 multithread lock contention between `IDXGIOutputDuplication::AcquireNextFrame` and NVENC/VideoProcessor by isolating Desktop Duplication on a dedicated same-adapter D3D11 device with a zero-copy cross-device shared texture ring (restoring full 240 FPS capture/encode throughput).
+- Added automatic DXGI Desktop Duplication recovery across display mode/resolution switches (`DXGI_ERROR_ACCESS_LOST`, `DXGI_ERROR_INVALID_CALL`, `E_ACCESSDENIED`) and GPU device-removed (TDR) resets using a fresh DXGI factory.
+- Added DXGI hardware cursor compositing (`MONOCHROME`, `COLOR`, and `MASKED_COLOR`) when `capture_cursor` is enabled, plus dedicated cross-device snapshot textures and backpressure ring guards to prevent tearing during high-FPS recording and in-recording screenshots.
+- Added OpenGL and DirectX 9 process graphics API detection, `hdr_passthrough` replay pipeline restart handling, and error toast notifications when global hotkey commands fail.
+
 ## [1.0.3] - 2026-12-24
 
 ### Added
