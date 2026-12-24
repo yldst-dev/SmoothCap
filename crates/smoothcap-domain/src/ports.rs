@@ -13,6 +13,26 @@ pub enum HotkeyCommand {
     TakeScreenshot,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayCommand {
+    ToggleRecord,
+    TakeScreenshot,
+    SaveReplay,
+    ToggleReplayBuffer,
+    OpenOutputFolder,
+    ShowWindow,
+    Quit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayStatus {
+    pub is_recording: bool,
+    pub is_preparing: bool,
+    pub timecode: String,
+    pub replay_armed: bool,
+    pub replay_duration_secs: u32,
+}
+
 #[derive(Debug, Clone)]
 pub struct EncoderStartParams {
     pub profile: EncoderProfile,

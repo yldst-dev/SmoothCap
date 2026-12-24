@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod assets;
+mod menus;
 mod state;
 mod theme;
 mod views;
@@ -62,7 +63,11 @@ fn main() {
             let ctrl = controller.clone();
             gpui_kit::open_window(options, cx, move |window, cx| {
                 apply_native_window_icon(window);
-                cx.new(|cx| SmoothCapApp::new(ctrl, window, cx))
+                let entity = cx.new(|cx| SmoothCapApp::new(ctrl, window, cx));
+                if cfg!(target_os = "macos") {
+                    menus::install_app_menus(entity.downgrade(), cx);
+                }
+                entity
             })
             .detach_and_log_err(cx);
         });

@@ -14,8 +14,9 @@ use smoothcap_domain::{
     CaptureSourceInfo, CaptureStartParams, CapturedFrame, DetectedGame, DomainError,
     EncodedAudioPacket, EncodedVideoPacket, EncoderBackendKind, EncoderProfile, EncoderStartParams,
     FrameSurfacePayload, HardwareCapabilities, NativeGpuHandleKind, PermissionStatus, PixelFormat,
-    PlatformAdapter, RateControlMode, VideoCodec, VideoEncoderSession,
+    PlatformAdapter, RateControlMode, TrayCommand, TrayStatus, VideoCodec, VideoEncoderSession,
 };
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,8 @@ unsafe extern "C" {
     fn CVPixelBufferLockBaseAddress(buf: *const c_void, flags: u64) -> i32;
     fn CVPixelBufferUnlockBaseAddress(buf: *const c_void, flags: u64) -> i32;
     fn CVPixelBufferGetBaseAddress(buf: *const c_void) -> *const u8;
+    fn CFRetain(cf: *const c_void) -> *const c_void;
+    fn CFRelease(cf: *const c_void);
 }
 
 struct SendImageBuf(arc::R<cv::ImageBuf>);
@@ -1014,6 +1017,321 @@ pub fn set_app_icon(png_bytes: &[u8]) {
     });
 }
 
+fn ns_string_utf8(text: &str) -> arc::R<ns::String> {
+    ns::String::alloc()
+        .init_with_bytes_length_encoding(text.as_ptr(), text.len(), ns::StringEncoding::Utf8)
+        .unwrap_or_else(|| ns::str!(c"").retained())
+}
+
+fn tray_command_from_tag(tag: isize) -> Option<TrayCommand> {
+    match tag {
+        1 => Some(TrayCommand::ToggleRecord),
+        2 => Some(TrayCommand::TakeScreenshot),
+        3 => Some(TrayCommand::SaveReplay),
+        4 => Some(TrayCommand::ToggleReplayBuffer),
+        5 => Some(TrayCommand::OpenOutputFolder),
+        6 => Some(TrayCommand::ShowWindow),
+        7 => Some(TrayCommand::Quit),
+        _ => None,
+    }
+}
+
+fn format_status_bar_title(status: &TrayStatus) -> String {
+    if status.is_recording {
+        format!(" REC {}", status.timecode)
+    } else if status.is_preparing {
+        " 준비 중".to_string()
+    } else {
+        String::new()
+    }
+}
+
+fn format_replay_duration_label(secs: u32) -> String {
+    if secs.is_multiple_of(60) {
+        format!("{}분", secs / 60)
+    } else {
+        format!("{secs}초")
+    }
+}
+
+#[repr(C)]
+struct StatusBarTargetInner {
+    tx: Sender<TrayCommand>,
+}
+
+define_obj_type!(
+    StatusBarTarget,
+    StatusBarTargetInner,
+    SMOOTHCAP_STATUS_BAR_TARGET
+);
+
+#[objc::add_methods]
+impl StatusBarTarget {
+    #[objc::overrides(onStatusMenuItem:)]
+    fn on_status_menu_item(&mut self, sender: &ns::MenuItem) {
+        if let Some(cmd) = tray_command_from_tag(sender.tag()) {
+            let _ = self.inner().tx.try_send(cmd);
+        }
+    }
+}
+
+struct MacOsStatusBar {
+    status_item: *mut c_void,
+    _menu: arc::R<ns::Menu>,
+    _target: arc::R<StatusBarTarget>,
+    record_item: arc::R<ns::MenuItem>,
+    save_replay_item: arc::R<ns::MenuItem>,
+    toggle_replay_item: arc::R<ns::MenuItem>,
+}
+
+impl Drop for MacOsStatusBar {
+    fn drop(&mut self) {
+        unsafe extern "C" {
+            fn sel_registerName(name: *const std::ffi::c_char) -> *const c_void;
+            fn objc_msgSend();
+        }
+        if !self.status_item.is_null() {
+            let bar = ns::StatusBar::system();
+            let sel = unsafe { sel_registerName(c"removeStatusItem:".as_ptr()) };
+            if !sel.is_null() {
+                let send: unsafe extern "C" fn(*const c_void, *const c_void, *mut c_void) =
+                    unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+                unsafe {
+                    send(
+                        (&*bar) as *const ns::StatusBar as *const c_void,
+                        sel,
+                        self.status_item,
+                    );
+                }
+            }
+            unsafe {
+                CFRelease(self.status_item as *const c_void);
+            }
+            self.status_item = std::ptr::null_mut();
+        }
+    }
+}
+
+thread_local! {
+    static MACOS_STATUS_BAR: RefCell<Option<MacOsStatusBar>> = const { RefCell::new(None) };
+}
+
+fn add_status_menu_item(
+    menu: &mut ns::Menu,
+    title: &str,
+    tag: isize,
+    target: &StatusBarTarget,
+    action_sel: &objc::Sel,
+    enabled: bool,
+) -> arc::R<ns::MenuItem> {
+    let ns_title = ns_string_utf8(title);
+    let empty_key = ns::str!(c"");
+    let mut item =
+        ns::MenuItem::with_title_action_key_equivalent(&ns_title, Some(action_sel), empty_key);
+    item.set_tag(tag);
+    item.set_target(Some(target));
+    item.set_enabled(enabled);
+    menu.add_item(&item);
+    item
+}
+
+pub fn install_status_bar(icon_png_bytes: &[u8]) -> Option<Receiver<TrayCommand>> {
+    unsafe extern "C" {
+        fn sel_registerName(name: *const std::ffi::c_char) -> *const c_void;
+        fn objc_msgSend();
+    }
+
+    let (tx, rx) = bounded(16);
+    let installed = cidre::objc::ar_pool(|| {
+        let bar = ns::StatusBar::system();
+        let sel_item = unsafe { sel_registerName(c"statusItemWithLength:".as_ptr()) };
+        let sel_button = unsafe { sel_registerName(c"button".as_ptr()) };
+        let sel_set_image = unsafe { sel_registerName(c"setImage:".as_ptr()) };
+        let sel_set_image_pos = unsafe { sel_registerName(c"setImagePosition:".as_ptr()) };
+        let sel_set_tooltip = unsafe { sel_registerName(c"setToolTip:".as_ptr()) };
+        let sel_set_menu = unsafe { sel_registerName(c"setMenu:".as_ptr()) };
+        let action_sel_ptr = unsafe { sel_registerName(c"onStatusMenuItem:".as_ptr()) };
+        if sel_item.is_null()
+            || sel_button.is_null()
+            || sel_set_menu.is_null()
+            || action_sel_ptr.is_null()
+        {
+            return false;
+        }
+        let action_sel = unsafe { &*(action_sel_ptr as *const objc::Sel) };
+
+        let create_item: unsafe extern "C" fn(*const c_void, *const c_void, f64) -> *mut c_void =
+            unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        let status_item = unsafe {
+            create_item(
+                (&*bar) as *const ns::StatusBar as *const c_void,
+                sel_item,
+                -1.0,
+            )
+        };
+        if status_item.is_null() {
+            return false;
+        }
+        unsafe {
+            CFRetain(status_item as *const c_void);
+        }
+
+        let get_button: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
+            unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        let button = unsafe { get_button(status_item, sel_button) };
+        if !button.is_null() {
+            let data = ns::Data::with_bytes(icon_png_bytes);
+            if let Some(mut img) = ns::Image::with_data(&data) {
+                img.set_size(ns::Size {
+                    width: 18.0,
+                    height: 18.0,
+                });
+                let set_img: unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void) =
+                    unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+                unsafe {
+                    set_img(
+                        button,
+                        sel_set_image,
+                        (&*img) as *const ns::Image as *const c_void,
+                    );
+                }
+            }
+            if !sel_set_image_pos.is_null() {
+                let set_pos: unsafe extern "C" fn(*mut c_void, *const c_void, usize) =
+                    unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+                unsafe {
+                    set_pos(button, sel_set_image_pos, 2);
+                }
+            }
+            if !sel_set_tooltip.is_null() {
+                let tooltip = ns_string_utf8("SmoothCap");
+                let set_tip: unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void) =
+                    unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+                unsafe {
+                    set_tip(
+                        button,
+                        sel_set_tooltip,
+                        (&*tooltip) as *const ns::String as *const c_void,
+                    );
+                }
+            }
+        }
+
+        let target = StatusBarTarget::with(StatusBarTargetInner { tx });
+        let menu_title = ns_string_utf8("SmoothCap");
+        let mut menu = ns::Menu::with_title(&menu_title);
+        menu.set_autoenables_items(false);
+
+        let record_item =
+            add_status_menu_item(&mut menu, "녹화 시작", 1, &target, action_sel, true);
+        let _ = add_status_menu_item(&mut menu, "화면 캡처", 2, &target, action_sel, true);
+        let save_replay_item = add_status_menu_item(
+            &mut menu,
+            "리플레이 저장 (30초)",
+            3,
+            &target,
+            action_sel,
+            false,
+        );
+        let toggle_replay_item = add_status_menu_item(
+            &mut menu,
+            "리플레이 버퍼 켜기",
+            4,
+            &target,
+            action_sel,
+            true,
+        );
+        menu.add_item(&ns::MenuItem::separator_item());
+        let _ = add_status_menu_item(&mut menu, "저장 폴더 열기", 5, &target, action_sel, true);
+        let _ = add_status_menu_item(&mut menu, "SmoothCap 창 열기", 6, &target, action_sel, true);
+        menu.add_item(&ns::MenuItem::separator_item());
+        let _ = add_status_menu_item(&mut menu, "SmoothCap 종료", 7, &target, action_sel, true);
+
+        let set_menu: unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void) =
+            unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+        unsafe {
+            set_menu(
+                status_item,
+                sel_set_menu,
+                (&*menu) as *const ns::Menu as *const c_void,
+            );
+        }
+
+        MACOS_STATUS_BAR.with(|slot| {
+            *slot.borrow_mut() = Some(MacOsStatusBar {
+                status_item,
+                _menu: menu,
+                _target: target,
+                record_item,
+                save_replay_item,
+                toggle_replay_item,
+            });
+        });
+        true
+    });
+
+    if installed { Some(rx) } else { None }
+}
+
+pub fn update_status_bar(status: &TrayStatus) {
+    unsafe extern "C" {
+        fn sel_registerName(name: *const std::ffi::c_char) -> *const c_void;
+        fn objc_msgSend();
+    }
+
+    cidre::objc::ar_pool(|| {
+        MACOS_STATUS_BAR.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            let Some(bar) = guard.as_mut() else {
+                return;
+            };
+
+            let rec_title = if status.is_recording {
+                "녹화 중지"
+            } else if status.is_preparing {
+                "녹화 준비 중..."
+            } else {
+                "녹화 시작"
+            };
+            bar.record_item.set_title(&ns_string_utf8(rec_title));
+            bar.record_item.set_enabled(!status.is_preparing);
+
+            let dur_label = format_replay_duration_label(status.replay_duration_secs);
+            bar.save_replay_item
+                .set_title(&ns_string_utf8(&format!("리플레이 저장 ({dur_label})")));
+            bar.save_replay_item.set_enabled(status.replay_armed);
+
+            let toggle_title = if status.replay_armed {
+                "리플레이 버퍼 끄기"
+            } else {
+                "리플레이 버퍼 켜기"
+            };
+            bar.toggle_replay_item
+                .set_title(&ns_string_utf8(toggle_title));
+
+            let sel_button = unsafe { sel_registerName(c"button".as_ptr()) };
+            let sel_set_title = unsafe { sel_registerName(c"setTitle:".as_ptr()) };
+            if !bar.status_item.is_null() && !sel_button.is_null() && !sel_set_title.is_null() {
+                let get_button: unsafe extern "C" fn(*mut c_void, *const c_void) -> *mut c_void =
+                    unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+                let button = unsafe { get_button(bar.status_item, sel_button) };
+                if !button.is_null() {
+                    let title = ns_string_utf8(&format_status_bar_title(status));
+                    let set_title: unsafe extern "C" fn(*mut c_void, *const c_void, *const c_void) =
+                        unsafe { std::mem::transmute(objc_msgSend as *const c_void) };
+                    unsafe {
+                        set_title(
+                            button,
+                            sel_set_title,
+                            (&*title) as *const ns::String as *const c_void,
+                        );
+                    }
+                }
+            }
+        });
+    });
+}
+
 const AAC_INPUT_DEPLETED_STATUS: i32 = 0x7363_656f;
 
 struct AacInputCtx {
@@ -1302,5 +1620,43 @@ mod tests {
         assert!(displays[0].id.starts_with("display:"));
         assert!(displays[0].width >= 320);
         assert!(displays[0].height >= 240);
+    }
+
+    #[test]
+    fn maps_status_bar_tags_and_titles() {
+        assert_eq!(tray_command_from_tag(1), Some(TrayCommand::ToggleRecord));
+        assert_eq!(tray_command_from_tag(2), Some(TrayCommand::TakeScreenshot));
+        assert_eq!(tray_command_from_tag(3), Some(TrayCommand::SaveReplay));
+        assert_eq!(
+            tray_command_from_tag(4),
+            Some(TrayCommand::ToggleReplayBuffer)
+        );
+        assert_eq!(
+            tray_command_from_tag(5),
+            Some(TrayCommand::OpenOutputFolder)
+        );
+        assert_eq!(tray_command_from_tag(6), Some(TrayCommand::ShowWindow));
+        assert_eq!(tray_command_from_tag(7), Some(TrayCommand::Quit));
+        assert_eq!(tray_command_from_tag(99), None);
+
+        let idle = TrayStatus {
+            is_recording: false,
+            is_preparing: false,
+            timecode: "00:00:00".to_string(),
+            replay_armed: false,
+            replay_duration_secs: 30,
+        };
+        assert_eq!(format_status_bar_title(&idle), "");
+
+        let live = TrayStatus {
+            is_recording: true,
+            is_preparing: false,
+            timecode: "00:01:24".to_string(),
+            replay_armed: true,
+            replay_duration_secs: 120,
+        };
+        assert_eq!(format_status_bar_title(&live), " REC 00:01:24");
+        assert_eq!(format_replay_duration_label(30), "30초");
+        assert_eq!(format_replay_duration_label(120), "2분");
     }
 }

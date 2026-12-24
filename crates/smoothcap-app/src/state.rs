@@ -6,9 +6,10 @@ use gpui_kit::{App, AppContext as _, Context, Entity, PathPromptOptions, Subscri
 use smoothcap_domain::{
     AppConfig, AudioTrackMode, CaptureBackendKind, ClipMetadata, DetectedGame, FramePacingMode,
     FrameRatePreset, HardwareCapabilities, HotkeyCommand, RateControlMode, RecordingState,
-    ResolutionPreset, TelemetrySnapshot,
+    ResolutionPreset, TelemetrySnapshot, TrayCommand, TrayStatus,
 };
 use smoothcap_engine::{EngineEvent, RecorderController};
+use smoothcap_platform::StatusBarService;
 use smoothcap_platform::hotkeys::HotkeyService;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,6 +25,8 @@ pub enum ActiveTab {
 pub struct SmoothCapApp {
     pub controller: Arc<RecorderController>,
     pub hotkeys: HotkeyService,
+    pub status_bar: StatusBarService,
+    pub last_tray_status: Option<TrayStatus>,
     pub active_tab: ActiveTab,
     pub capabilities: HardwareCapabilities,
     pub config: AppConfig,
@@ -65,6 +68,7 @@ impl SmoothCapApp {
         let clips = controller.clips();
         let replay_armed = controller.is_replay_armed();
         let hotkeys = HotkeyService::start(&config.hotkeys);
+        let status_bar = StatusBarService::install(crate::assets::APP_ICON_PNG_BYTES);
 
         let active_codec = controller.active_encoder_profile().codec;
         let (disp_w, disp_h, _) =
@@ -360,6 +364,8 @@ impl SmoothCapApp {
         Self {
             controller,
             hotkeys,
+            status_bar,
+            last_tray_status: None,
             active_tab: ActiveTab::Record,
             capabilities,
             config,
@@ -411,6 +417,22 @@ impl SmoothCapApp {
                 HotkeyCommand::ToggleRecord => self.toggle_record(cx),
                 HotkeyCommand::SaveReplay => self.save_replay(cx),
                 HotkeyCommand::TakeScreenshot => self.take_screenshot(cx),
+            }
+            dirty = true;
+        }
+
+        for cmd in self.status_bar.poll_commands() {
+            match cmd {
+                TrayCommand::ToggleRecord => self.toggle_record(cx),
+                TrayCommand::TakeScreenshot => self.take_screenshot(cx),
+                TrayCommand::SaveReplay => self.save_replay(cx),
+                TrayCommand::ToggleReplayBuffer => {
+                    let next = !self.replay_armed;
+                    self.set_replay_armed(next, cx);
+                }
+                TrayCommand::OpenOutputFolder => self.open_output_folder(cx),
+                TrayCommand::ShowWindow => self.bring_window_to_front(cx),
+                TrayCommand::Quit => cx.quit(),
             }
             dirty = true;
         }
@@ -486,7 +508,59 @@ impl SmoothCapApp {
         }
 
         if dirty {
+            self.sync_system_top_bar(cx);
             cx.notify();
+        } else if self.last_tray_status.is_none() {
+            self.sync_system_top_bar(cx);
+        }
+    }
+
+    pub fn select_tab(&mut self, tab: ActiveTab, cx: &mut Context<Self>) {
+        self.active_tab = tab;
+        if tab == ActiveTab::Library {
+            self.controller.refresh_library();
+            self.clips = self.controller.clips();
+        }
+        cx.notify();
+    }
+
+    pub fn bring_window_to_front(&mut self, cx: &mut Context<Self>) {
+        cx.activate(true);
+        for handle in cx.windows() {
+            let _ = handle.update(cx, |_, window, _| {
+                window.activate_window();
+            });
+        }
+    }
+
+    fn current_tray_status(&self) -> TrayStatus {
+        let (timecode, _) = self.recording_timecode();
+        TrayStatus {
+            is_recording: matches!(self.state, RecordingState::Recording { .. }),
+            is_preparing: matches!(self.state, RecordingState::Preparing),
+            timecode,
+            replay_armed: self.replay_armed,
+            replay_duration_secs: self.config.replay.duration_secs,
+        }
+    }
+
+    fn sync_system_top_bar(&mut self, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let next = self.current_tray_status();
+        let menu_changed = self.last_tray_status.as_ref().is_none_or(|prev| {
+            prev.is_recording != next.is_recording
+                || prev.is_preparing != next.is_preparing
+                || prev.replay_armed != next.replay_armed
+                || prev.replay_duration_secs != next.replay_duration_secs
+        });
+        if self.last_tray_status.as_ref() != Some(&next) {
+            self.status_bar.update(&next);
+            if menu_changed {
+                crate::menus::sync_app_menus(&next, cx);
+            }
+            self.last_tray_status = Some(next);
         }
     }
 

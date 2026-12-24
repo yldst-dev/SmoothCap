@@ -2,6 +2,12 @@
 
 All notable changes to SmoothCap are documented in this file.
 
+## [1.0.3] - 2026-12-24
+
+### Added
+- macOS top-right status bar (`NSStatusBar`) icon with live recording timecode indicator (`REC HH:MM:SS`) and quick-control dropdown menu for recording, screenshots, replay buffer, output folder, window focus, and quit.
+- macOS native application menu bar (`SmoothCap`, `캡처`, `화면`, `창`) with keyboard shortcuts and real-time recording/replay state synchronization.
+
 ## [1.0.2] - 2026-12-24
 
 ### Added

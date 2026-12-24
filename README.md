@@ -50,6 +50,7 @@ SmoothCap is a native desktop game screen recorder engineered for ultra-smooth `
 - **Multi-Track Audio & Broadcast Peak Meters**: Simultaneous system audio and microphone capture with independent gain sliders, mute toggles, 12-segment green/amber/clip-red LED peak meters, and separated or mixed AAC tracks in MP4.
 - **Instant Replay RAM Ring Buffer**: Toggleable in-memory GOP-aligned replay buffer (`30s` to `5m`) that saves highlights on demand without continuous disk writes.
 - **Crash-Safe Fragmented MP4 Muxing**: Native Rust `fMP4` muxer (`moov` + `moof`/`mdat` fragments) ensures recordings remain playable even if interrupted unexpectedly.
+- **macOS Top Menu Bar & Status Bar Controls**: Control recording, screenshots, instant replay, output folder, and window focus directly from the macOS status bar (`NSStatusBar`) with live `REC` timecode or the native application menu bar.
 
 ---
 

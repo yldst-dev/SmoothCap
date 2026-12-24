@@ -10,7 +10,8 @@ pub mod windows;
 #[cfg(target_os = "linux")]
 pub mod linux;
 
-use smoothcap_domain::PlatformAdapter;
+use crossbeam_channel::Receiver;
+use smoothcap_domain::{PlatformAdapter, TrayCommand, TrayStatus};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -129,6 +130,47 @@ pub fn apply_window_icon(raw_window_handle: isize, ico_bytes: &[u8]) {
     #[cfg(not(windows))]
     {
         let _ = (raw_window_handle, ico_bytes);
+    }
+}
+
+pub struct StatusBarService {
+    rx: Option<Receiver<TrayCommand>>,
+}
+
+impl StatusBarService {
+    pub fn install(icon_png_bytes: &[u8]) -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self {
+                rx: macos::install_status_bar(icon_png_bytes),
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = icon_png_bytes;
+            Self { rx: None }
+        }
+    }
+
+    pub fn poll_commands(&self) -> Vec<TrayCommand> {
+        let mut out = Vec::new();
+        if let Some(rx) = &self.rx {
+            while let Ok(cmd) = rx.try_recv() {
+                out.push(cmd);
+            }
+        }
+        out
+    }
+
+    pub fn update(&self, status: &TrayStatus) {
+        #[cfg(target_os = "macos")]
+        {
+            macos::update_status_bar(status);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = status;
+        }
     }
 }
 

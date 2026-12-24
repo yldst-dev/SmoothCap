@@ -6440,7 +6440,7 @@ dependencies = [
 
 [[package]]
 name = "smoothcap-app"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "embed-resource",
  "gpui-kit",
@@ -6455,7 +6455,7 @@ dependencies = [
 
 [[package]]
 name = "smoothcap-domain"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "serde",
  "thiserror 2.0.23",
@@ -6463,7 +6463,7 @@ dependencies = [
 
 [[package]]
 name = "smoothcap-engine"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "capture-system-or-process-audio",
  "chrono",
@@ -6479,7 +6479,7 @@ dependencies = [
 
 [[package]]
 name = "smoothcap-hook-win"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "smoothcap-domain",
  "windows 0.62.2",
@@ -6487,7 +6487,7 @@ dependencies = [
 
 [[package]]
 name = "smoothcap-mux"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "image",
  "mp4-atom",
@@ -6496,7 +6496,7 @@ dependencies = [
 
 [[package]]
 name = "smoothcap-platform"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "cidre",
  "crossbeam-channel",
@@ -6514,7 +6514,7 @@ dependencies = [
 
 [[package]]
 name = "smoothcap-vk-layer"
-version = "1.0.2"
+version = "1.0.3"
 dependencies = [
  "libc",
  "smoothcap-domain",
